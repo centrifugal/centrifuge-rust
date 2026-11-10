@@ -22,10 +22,9 @@ impl ServerSub {
         if offset > self.offset {
             self.offset = offset;
         }
+        // As for client-side subscriptions (§7.4).
         if let Some(e) = epoch {
-            if self.epoch.is_empty() {
-                self.epoch = e;
-            }
+            self.epoch = e;
         }
     }
 }

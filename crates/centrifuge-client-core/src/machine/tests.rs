@@ -1957,3 +1957,140 @@ fn disconnect_clears_the_lifecycle_flags() {
     assert_eq!(h.core.state(), State::Disconnected);
     assert_eq!(h.opens.len(), opens);
 }
+
+// ───────────────────────────── epoch of the first publication ─────────────────────────────
+
+fn first_publication(epoch: &str) -> proto::Publication {
+    proto::Publication {
+        epoch: epoch.into(),
+        ..publication(1, b"{}")
+    }
+}
+
+/// Closes `t`, reconnects and returns the next connect command.
+fn reconnect(h: &mut H, t: TransportId) -> (TransportId, proto::Command) {
+    h.step(Input::Closed {
+        transport: t,
+        reason: CloseReason::Eof,
+    });
+    h.advance(Duration::from_secs(2));
+    let t2 = h.last_open().transport;
+    h.step(Input::Opened { transport: t2 });
+    let cmds = h.take_commands();
+    let connect = cmds
+        .into_iter()
+        .find(|c| c.connect.is_some())
+        .expect("connect command");
+    (t2, connect)
+}
+
+/// A subscribe reply of a channel with no stream yet carries no epoch of the
+/// stream: none, or a placeholder value. The epoch of the first publication
+/// replaces it whatever it is, so the next recovery sends it (§7.4).
+#[test]
+fn epoch_taken_from_first_publication() {
+    for reply_epoch in ["", "-"] {
+        let mut h = H::json();
+        let mut cfg = SubConfig::new("news");
+        cfg.recoverable = true;
+        h.new_sub(1, cfg);
+        h.op(Op::Subscribe(1));
+        let t = h.connect();
+        let id = subscribe_cmd(&h.take_commands()).id;
+        h.reply(
+            t,
+            subscribe_ok(
+                id,
+                proto::SubscribeResult {
+                    recoverable: true,
+                    epoch: reply_epoch.into(),
+                    ..Default::default()
+                },
+            ),
+        );
+        h.take_events();
+        // Offset 1 above the stored offset 0: delivered, not deduplicated,
+        // whatever the stored epoch is.
+        h.push(
+            t,
+            proto::Push {
+                channel: "news".into(),
+                r#pub: Some(first_publication("E1")),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            names(&h.take_events()),
+            ["pub(1,1)"],
+            "reply epoch {reply_epoch:?}"
+        );
+        let (t2, connect) = reconnect(&mut h, t);
+        h.reply(
+            t2,
+            proto::Reply {
+                id: connect.id,
+                connect: Some(proto::ConnectResult::default()),
+                ..Default::default()
+            },
+        );
+        let cmds = h.take_commands();
+        let req = subscribe_cmd(&cmds).subscribe.as_ref().unwrap();
+        assert_eq!(
+            (req.recover, req.offset, req.epoch.as_str()),
+            (true, 1, "E1"),
+            "reply epoch {reply_epoch:?}"
+        );
+    }
+}
+
+/// As for client-side subscriptions: the epoch of the first publication, live
+/// or in the connect reply, replaces the one of the connect reply.
+#[test]
+fn server_sub_epoch_taken_from_first_publication() {
+    for reply_epoch in ["", "-"] {
+        for in_reply in [false, true] {
+            let mut h = H::json();
+            let mut subs = HashMap::new();
+            subs.insert(
+                "a".to_owned(),
+                proto::SubscribeResult {
+                    recoverable: true,
+                    epoch: reply_epoch.into(),
+                    publications: if in_reply {
+                        vec![first_publication("E1")]
+                    } else {
+                        vec![]
+                    },
+                    ..Default::default()
+                },
+            );
+            let t = h.connect_with(proto::ConnectResult {
+                subs,
+                ..Default::default()
+            });
+            if !in_reply {
+                h.push(
+                    t,
+                    proto::Push {
+                        channel: "a".into(),
+                        r#pub: Some(first_publication("E1")),
+                        ..Default::default()
+                    },
+                );
+            }
+            let events = names(&h.take_events());
+            assert_eq!(
+                events.last().map(String::as_str),
+                Some("server_pub(a,1)"),
+                "reply epoch {reply_epoch:?}, in reply {in_reply}"
+            );
+            let (_, connect) = reconnect(&mut h, t);
+            let req = &connect.connect.as_ref().unwrap().subs["a"];
+            assert_eq!(
+                (req.recover, req.offset, req.epoch.as_str()),
+                (true, 1, "E1"),
+                "reply epoch {reply_epoch:?}, in reply {in_reply}"
+            );
+        }
+    }
+}

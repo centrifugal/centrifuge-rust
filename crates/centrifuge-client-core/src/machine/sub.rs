@@ -105,10 +105,14 @@ impl Sub {
         if offset > self.offset {
             self.offset = offset;
         }
+        // The server sends the epoch only with the first publication of a
+        // stream. A reply for a channel with no stream yet carries an epoch that
+        // is not the stream's one (empty or a placeholder value), so the epoch of
+        // the publication replaces whatever is stored: the epoch stays opaque
+        // here. The server never delivers a publication whose epoch differs from
+        // a real epoch it already gave to the connection (§7.4).
         if let Some(e) = epoch {
-            if self.epoch.is_empty() {
-                self.epoch = e;
-            }
+            self.epoch = e;
         }
     }
 }

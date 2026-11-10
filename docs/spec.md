@@ -896,7 +896,7 @@ Steps:
 
 They apply to client-side and server-side subscriptions alike (patterns 77, 78):
 
-- On a publication: advance `offset` only when `pub.offset > 0`. Adopt the wire `Publication.epoch` (proto field 14, read by the core and not part of the public `Publication`) only if the stored epoch is empty, `pub.epoch` isn't empty, and `pub.channel` is empty.
+- On a publication: advance `offset` only when `pub.offset > 0`. Take the wire `Publication.epoch` (proto field 14, read by the core and not part of the public `Publication`) whenever `pub.offset > 0`, `pub.epoch` isn't empty, and `pub.channel` is empty, whatever epoch is stored. The server sets it only on the first publication of a stream, and a reply for a channel with no stream yet carries an epoch that isn't the stream's (empty, or a placeholder value). The epoch stays opaque to the core: no value is special-cased. The server never delivers a publication whose epoch differs from a real epoch the connection already knows, so this can't hide a stream reset.
 - **Publications of another stream** move nothing: a publication whose `pub.channel` is set and differs from the subscription's channel (a wildcard-style delivery) never moves the position and is never checked by the dedupe below (centrifuge-go "wildcard offset follows concrete channel").
 - On a subscribe/connect reply:
   - **Only a recoverable reply sets a position.** If `reply.recoverable` is false, the stored position is dropped and the recover flag cleared. Otherwise a `since` or `get_state` subscription to a channel without recovery would ask to recover, and report `recovered = false`, on every resubscribe (centrifuge-js #436, centrifuge-csharp A9).
