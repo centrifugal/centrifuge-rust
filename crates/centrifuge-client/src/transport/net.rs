@@ -65,6 +65,8 @@ pub(crate) struct Net {
     /// The whole handshake's timeout; with several addresses, each TCP
     /// attempt gets a share of it.
     handshake_timeout: std::time::Duration,
+    /// The app's own connections (`ClientBuilder::connector`): no proxy then.
+    pub(crate) connector: Option<crate::connector::ConnectFn>,
 }
 
 impl std::fmt::Debug for Net {
@@ -206,6 +208,7 @@ impl Net {
             accept_invalid: tls.accept_invalid,
             lookup: Mutex::new(None),
             handshake_timeout,
+            connector: None,
         })
     }
 
@@ -393,6 +396,24 @@ impl Net {
         let port = url
             .port_or_known_default()
             .unwrap_or(if secure { 443 } else { 80 });
+        if let Some(connector) = &self.connector {
+            crate::platform::check_attempt(secure, self.platform_verifier)
+                .map_err(NetError::new)?;
+            let req = crate::ConnectRequest {
+                url: url.clone(),
+                host: host.clone(),
+                port,
+            };
+            let io = connector(req)
+                .await
+                .map_err(|e| NetError::new(format!("connector: {e}")))?;
+            let io: BoxIo = Box::pin(io);
+            return if secure {
+                self.tls_wrap(io, &host, alpn).await
+            } else {
+                Ok(io)
+            };
+        }
         let route = self.route_for(url);
         // Before any DNS or TCP, so a retry costs no network.
         let tls = secure || matches!(&route, Route::Http { url: p, .. } if uses_tls(p));
