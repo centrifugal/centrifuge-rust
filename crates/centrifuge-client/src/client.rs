@@ -653,6 +653,7 @@ pub struct ClientBuilder {
     /// can't serve fails `build()`, while the default is best effort.
     tls_set: bool,
     proxy_set: bool,
+    proxy_auth_handler: Option<Arc<dyn crate::ProxyAuthHandler>>,
     // Only the browser's `fetch` reads it.
     #[cfg_attr(
         not(all(target_arch = "wasm32", feature = "http-stream")),
@@ -701,6 +702,7 @@ impl ClientBuilder {
             proxy: ProxyConfig::default(),
             tls_set: false,
             proxy_set: false,
+            proxy_auth_handler: None,
             credentials: None,
             event_delivery: EventDelivery::default(),
             handlers: ClientHandlers::default(),
@@ -853,6 +855,16 @@ impl ClientBuilder {
         self
     }
 
+    /// Answers HTTP proxy authentication that Basic credentials can't (NTLM,
+    /// Kerberos/Negotiate, Digest, tokens), for every HTTP proxy the client
+    /// uses. See [`ProxyAuthHandler`](crate::ProxyAuthHandler). Not in a
+    /// browser, which authenticates to proxies itself: setting it fails
+    /// `build()` there.
+    pub fn proxy_auth_handler(mut self, handler: impl crate::ProxyAuthHandler) -> Self {
+        self.proxy_auth_handler = Some(Arc::new(handler));
+        self
+    }
+
     /// The browser `fetch` credentials mode for HTTP-streaming. Default:
     /// [`Credentials::SameOrigin`]. Browser only: other targets have no
     /// ambient credentials for it to include or omit, so it has no effect
@@ -976,11 +988,18 @@ impl ClientBuilder {
             proxy: &self.proxy,
             tls: &self.tls,
             proxy_set: self.proxy_set,
+            proxy_auth_handler: self.proxy_auth_handler.is_some(),
             tls_set: self.tls_set,
             http_headers: !self.http_headers.is_empty(),
             event_delivery: self.event_delivery,
         })?;
-        let net = Arc::new(Net::new(self.proxy, &self.tls, self.handshake_timeout)?);
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut net = Net::new(self.proxy, &self.tls, self.handshake_timeout)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            net.proxy_auth = self.proxy_auth_handler;
+        }
+        let net = Arc::new(net);
 
         let core = Core::new(CoreConfig {
             protocol: self.protocol,

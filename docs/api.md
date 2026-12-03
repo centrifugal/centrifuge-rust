@@ -88,6 +88,7 @@ impl ClientBuilder {
     pub fn max_message_size(self, bytes: usize) -> Self;               // 64 MiB
     pub fn tls(self, t: TlsConfig) -> Self;
     pub fn proxy(self, p: ProxyConfig) -> Self;                        // ProxyConfig::System (default)
+    pub fn proxy_auth_handler(self, h: impl ProxyAuthHandler) -> Self; // NTLM, Kerberos, …; native only
     pub fn event_delivery(self, m: EventDelivery) -> Self;             // Thread (default) | Inline
     // + every on_* handler from Client
 }
@@ -246,6 +247,17 @@ impl ProxyConfig {
 }
 pub struct ProxyAuth { pub username: String, pub password: String }   // Debug redacts the password
 pub enum ProxyTarget { Direct, Http { .. }, Socks5 { .. } }          // ProxyTarget::http(url, auth), ::socks5(url, auth, remote_dns)
+
+pub trait ProxyAuthHandler: Send + Sync + 'static {                  // spec §5.2
+    fn start(&self, ctx: &ProxyAuthContext<'_>) -> Box<dyn ProxyAuthSession>;
+}
+pub trait ProxyAuthSession: Send {
+    fn step<'a>(&'a mut self, challenges: &'a [HeaderValue]) -> BoxFuture<'a, Result<Option<HeaderValue>, BoxError>>;
+    fn finish(&mut self, challenges: &[HeaderValue]) -> Result<(), BoxError> { Ok(()) }
+}
+#[non_exhaustive]
+pub struct ProxyAuthContext<'a> { pub proxy: &'a Url, pub target: &'a str, pub proxy_certificate: Option<&'a [u8]>, pub failures: u32 }
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 impl TlsConfig {
     pub fn new() -> Self;                                    // OS trust store (rustls-platform-verifier)

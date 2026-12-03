@@ -4,6 +4,10 @@ Release notes are on the [releases page](https://github.com/centrifugal/centrifu
 
 ## [Unreleased]
 
+### Added
+
+- `ClientBuilder::proxy_auth_handler`: NTLM, Kerberos (Negotiate) and any other HTTP proxy login, computed by the app's `ProxyAuthHandler` with the library it chooses; the client runs the CONNECT round trips on one connection and adds no dependency. `ProxyAuthContext::failures` lets a handler stop before a wrong password locks the account. Native only: in a browser, `build()` fails with it set. `examples/proxy-auth` has a handler for both, using the `sspi` crate, with a Docker setup of Squid and an MIT KDC.
+
 ## [0.1.3]
 
 ### Fixed
