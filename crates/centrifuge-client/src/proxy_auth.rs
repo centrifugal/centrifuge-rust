@@ -52,8 +52,8 @@ pub trait ProxyAuthSession: Send {
     /// timeout covers the whole handshake.
     ///
     /// Don't block in the future: run a blocking library (a Kerberos client
-    /// that talks to the KDC synchronously, say) with
-    /// `tokio::task::spawn_blocking`.
+    /// that talks to the KDC synchronously, say) on Tokio's blocking thread
+    /// pool.
     fn step<'a>(
         &'a mut self,
         challenges: &'a [HeaderValue],
