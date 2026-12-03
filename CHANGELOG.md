@@ -4,6 +4,14 @@ Release notes are on the [releases page](https://github.com/centrifugal/centrifu
 
 ## [Unreleased]
 
+### Added
+
+- `fips` feature: TLS uses the FIPS module of AWS-LC, and `build()` fails with `Error::Configuration` if the TLS configuration isn't FIPS (`rustls::ClientConfig::fips()` is false). Building it needs CMake and Go.
+
+### Changed
+
+- A rustls crypto provider the app installed with `CryptoProvider::install_default()` is now used for TLS. Before, the client always used its own provider (aws-lc-rs, or ring with the `ring` feature) and ignored the installed one.
+
 ## [0.1.3]
 
 ### Fixed
