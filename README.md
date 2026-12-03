@@ -171,6 +171,12 @@ let client = Client::builder_with_transports([
 
 The first round tries each transport at once. After that, the transport that worked is kept. HTTP-streaming uses Centrifugo's bidirectional emulation: commands go to `/emulation` on the same origin. Proxies are HTTP(S) CONNECT (Basic auth) or SOCKS5 (username/password, local or remote DNS). They can come from the environment (`HTTPS_PROXY`, `NO_PROXY`, …), from the OS (macOS, Windows), or be decided per endpoint with `ProxyConfig::custom`. `client.set_proxy()` changes them for the next connect. Plain `ws://` and `http://` endpoints also go through an HTTP proxy with CONNECT, to port 80, which some proxies refuse by default (Squid allows CONNECT only to TLS ports): use `wss://`/`https://` behind such a proxy.
 
+### FIPS
+
+Turn on the `fips` feature to use AWS-LC's FIPS 140-3 module for TLS. Building it needs CMake and Go. If the TLS settings aren't FIPS, `build()` returns an error.
+
+Which AWS-LC versions are certified is listed in the [aws-lc-rs docs](https://github.com/aws/aws-lc-rs/tree/main/aws-lc-rs#fips); see also [rustls's FIPS guide](https://docs.rs/rustls/latest/rustls/manual/_06_fips/index.html).
+
 ### Desktop apps and Tauri
 
 The client keeps running with no window open, and notices on its own when the machine wakes from sleep. In Tauri (2.x), build it in `setup` with an explicit runtime, keep it in managed state, and forward events to the webview:
@@ -224,6 +230,7 @@ Tested in Chrome and Firefox. Service Workers aren't supported.
 | `system-proxy` | yes | OS proxy settings (macOS, Windows) |
 | `aws-lc-rs` | yes | rustls crypto provider |
 | `ring` | no | the alternative rustls crypto provider |
+| `fips` | no | TLS through the FIPS module of AWS-LC; needs CMake and Go to build (see [FIPS](#fips)) |
 | `delta` | yes | fossil delta compression |
 | `serde` | yes | `publish_json`, `rpc_json`, `.json::<T>()` on events and results |
 | `rustls-config` | no | a raw `rustls::ClientConfig` (exempt from semver: rustls is pre-1.0) |

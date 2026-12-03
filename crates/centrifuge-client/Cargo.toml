@@ -95,6 +95,9 @@ system-proxy = ["hyper-util/client-proxy-system"]
 # rustls crypto provider: exactly one is used (aws-lc-rs when both are on).
 aws-lc-rs = ["rustls/aws_lc_rs", "tokio-rustls/aws_lc_rs"]
 ring = ["rustls/ring", "tokio-rustls/ring"]
+# aws-lc-rs in FIPS mode: refuses a TLS configuration that isn't FIPS. Needs
+# CMake and Go to build.
+fips = ["aws-lc-rs", "rustls/fips", "tokio-rustls/fips"]
 # Fossil delta decoding (always compiled into the core; the flag gates asking for it).
 delta = []
 # Typed JSON helpers (`publish_json`, `Publication::json`, …).
@@ -108,5 +111,6 @@ test-util = []
 workspace = true
 
 [package.metadata.docs.rs]
-all-features = true
+# Every feature but `fips`, whose build needs CMake and Go.
+features = ["json", "http-stream", "system-proxy", "aws-lc-rs", "ring", "delta", "serde", "rustls-config", "test-util"]
 rustdoc-args = ["--cfg", "docsrs"]

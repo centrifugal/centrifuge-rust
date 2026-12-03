@@ -102,7 +102,13 @@ mod base64_lite {
     }
 }
 
+/// The process-default provider when the application installed one
+/// (`CryptoProvider::install_default`, e.g. a FIPS provider at startup), else
+/// the one the features select.
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    if let Some(p) = rustls::crypto::CryptoProvider::get_default() {
+        return p.clone();
+    }
     #[cfg(feature = "aws-lc-rs")]
     {
         Arc::new(rustls::crypto::aws_lc_rs::default_provider())
@@ -210,6 +216,21 @@ impl Net {
     }
 
     fn tls_config(tls: &TlsConfig) -> Result<Arc<rustls::ClientConfig>, crate::Error> {
+        let cfg = Self::build_tls_config(tls)?;
+        #[cfg(feature = "fips")]
+        if !cfg.fips() {
+            return Err(crate::Error::Configuration(
+                "TLS: the `fips` build needs a FIPS TLS configuration, but this one isn't \
+                 (ClientConfig::fips() is false): install rustls::crypto::default_fips_provider() \
+                 or leave the process-default provider unset, and in a config from \
+                 TlsConfig::rustls_client_config keep require_ems on"
+                    .into(),
+            ));
+        }
+        Ok(cfg)
+    }
+
+    fn build_tls_config(tls: &TlsConfig) -> Result<Arc<rustls::ClientConfig>, crate::Error> {
         #[cfg(feature = "rustls-config")]
         if let Some(c) = &tls.custom {
             return Ok(c.clone());
@@ -648,5 +669,38 @@ mod tests {
         ] {
             assert_eq!(super::b64(i.as_bytes()), o);
         }
+    }
+
+    /// A provider the application installed is the one used. The test
+    /// installs the provider the features select anyway, so the other tests
+    /// in this binary don't notice.
+    #[test]
+    fn installed_provider_is_used() {
+        let own = super::provider();
+        let _ = (*own).clone().install_default();
+        let installed = rustls::crypto::CryptoProvider::get_default().expect("installed");
+        assert!(std::sync::Arc::ptr_eq(&super::provider(), installed));
+    }
+
+    #[cfg(feature = "fips")]
+    #[test]
+    fn fips_build_makes_a_fips_config() {
+        let cfg = super::Net::tls_config(&crate::TlsConfig::new()).expect("TLS config");
+        assert!(cfg.fips());
+    }
+
+    #[cfg(all(feature = "fips", feature = "rustls-config"))]
+    #[test]
+    fn fips_build_refuses_a_config_that_isnt_fips() {
+        let mut cfg = rustls::ClientConfig::builder_with_provider(super::provider())
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        assert!(cfg.fips());
+        cfg.require_ems = false;
+        let err = super::Net::tls_config(&crate::TlsConfig::rustls_client_config(cfg))
+            .expect_err("not FIPS");
+        assert!(err.to_string().contains("fips"), "{err}");
     }
 }

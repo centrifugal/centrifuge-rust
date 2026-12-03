@@ -21,6 +21,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
+  # Every feature but `fips`, for the jobs that can't build the AWS-LC FIPS
+  # module (Windows, Android, iOS). Linux and macOS test it with --all-features.
+  NO_FIPS_FEATURES: centrifuge-client/json,centrifuge-client/http-stream,centrifuge-client/system-proxy,centrifuge-client/aws-lc-rs,centrifuge-client/ring,centrifuge-client/delta,centrifuge-client/serde,centrifuge-client/rustls-config,centrifuge-client/test-util
 
 jobs:
   fmt:
@@ -78,7 +81,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --workspace --all-features --locked --no-fail-fast
+      - run: cargo test --workspace ${{ matrix.os == 'windows-latest' && format('--features {0}', env.NO_FIPS_FEATURES) || '--all-features' }} --locked --no-fail-fast
         env:
           RUSTFLAGS: -D warnings
       - run: cargo bench --workspace --no-run --locked
@@ -183,7 +186,7 @@ jobs:
       # Without a TLS crypto provider the client is a compile_error! (spec
       # §3.3); depth 3 covers the codec × transport × provider combinations.
       # No --locked: --no-dev-deps edits the manifests, so the lock file differs.
-      - run: cargo hack check --workspace --feature-powerset --depth 3 --at-least-one-of aws-lc-rs,ring --exclude-features test-util --no-dev-deps
+      - run: cargo hack check --workspace --feature-powerset --depth 3 --at-least-one-of aws-lc-rs,ring --exclude-features test-util,fips --no-dev-deps
         env:
           RUSTFLAGS: -D warnings
 
@@ -374,7 +377,7 @@ jobs:
       matrix:
         include:
           - name: all features
-            features: --all-features
+            features: --features centrifuge-client/json,centrifuge-client/http-stream,centrifuge-client/system-proxy,centrifuge-client/aws-lc-rs,centrifuge-client/ring,centrifuge-client/delta,centrifuge-client/serde,centrifuge-client/rustls-config,centrifuge-client/test-util
             # Every ABI an app usually ships: phones, older 32-bit phones,
             # emulators.
             abis: -t arm64-v8a -t armeabi-v7a -t x86_64
@@ -431,7 +434,7 @@ jobs:
       # Each build runs even if an earlier step failed, so one run reports all.
       - name: build for iOS (all features)
         if: ${{ !cancelled() }}
-        run: cargo check -p centrifuge-client --target aarch64-apple-ios --all-features --locked
+        run: cargo check -p centrifuge-client --target aarch64-apple-ios --features "$NO_FIPS_FEATURES" --locked
       - name: build for iOS (default features)
         if: ${{ !cancelled() }}
         run: cargo check -p centrifuge-client --target aarch64-apple-ios --locked
