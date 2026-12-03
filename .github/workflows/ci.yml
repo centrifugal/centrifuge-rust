@@ -21,7 +21,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
-  # Every feature but `fips`, for the jobs that can't build the AWS-LC FIPS
+  # Every feature but `fips`, for the jobs that don't build the AWS-LC FIPS
   # module (Windows, Android, iOS). Linux and macOS test it with --all-features.
   NO_FIPS_FEATURES: centrifuge-client/json,centrifuge-client/http-stream,centrifuge-client/system-proxy,centrifuge-client/aws-lc-rs,centrifuge-client/ring,centrifuge-client/delta,centrifuge-client/serde,centrifuge-client/rustls-config,centrifuge-client/test-util
 
@@ -429,6 +429,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The `fips` feature (in --all-features) builds the AWS-LC FIPS module,
+      # which needs Go; the macOS runner, unlike Ubuntu's, has none.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
       - name: test (macOS)
         run: cargo test --workspace --all-features --locked --no-fail-fast
       # Each build runs even if an earlier step failed, so one run reports all.
