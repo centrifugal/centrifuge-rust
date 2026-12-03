@@ -69,6 +69,7 @@ mod events;
 mod lifecycle;
 mod maybe_send;
 mod platform;
+mod proxy_auth;
 mod rt;
 mod shared;
 mod stats;
@@ -101,6 +102,7 @@ pub use events::{
     UnsubscribedEvent,
 };
 pub use maybe_send::{MaybeSend, MaybeSync};
+pub use proxy_auth::{BoxFuture, ProxyAuthContext, ProxyAuthHandler, ProxyAuthSession};
 pub use stats::Statistics;
 pub use stream::EventStream;
 pub use subscription::{

@@ -1,0 +1,52 @@
+# Real proxy authentication for `proxy_auth_handler`: Squid asking for
+# Kerberos (Negotiate) or NTLM, an MIT KDC, and Centrifugo behind the proxy.
+#
+#   docker compose -f examples/proxy-auth/compose.yml up -d --build --wait
+#   cargo run --manifest-path examples/proxy-auth/Cargo.toml
+#   docker compose -f examples/proxy-auth/compose.yml down -v
+#
+# Ports on 127.0.0.1: 3128 (proxy), 3129 (proxy over TLS), 8888 (KDC).
+name: centrifuge-rust-proxy-auth
+
+services:
+  centrifugo:
+    image: centrifugo/centrifugo:v6.10.2
+    command: ["centrifugo", "--config=/centrifugo/config.json"]
+    volumes:
+      - ../centrifugo.json:/centrifugo/config.json:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://localhost:8000/health"]
+      interval: 2s
+      retries: 15
+
+  kdc:
+    build: kdc
+    volumes:
+      - keytab:/keytab
+    ports:
+      - "127.0.0.1:8888:88"
+    healthcheck:
+      test: ["CMD", "test", "-s", "/keytab/http.keytab"]
+      interval: 1s
+      retries: 30
+
+  squid:
+    build: squid
+    depends_on:
+      kdc:
+        condition: service_healthy
+      centrifugo:
+        condition: service_healthy
+    volumes:
+      - keytab:/keytab:ro
+      - ./tls:/tls
+    ports:
+      - "127.0.0.1:3128:3128"
+      - "127.0.0.1:3129:3129"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3128"]
+      interval: 1s
+      retries: 30
+
+volumes:
+  keytab:

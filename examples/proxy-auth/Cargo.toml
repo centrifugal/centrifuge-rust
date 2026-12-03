@@ -1,0 +1,17 @@
+# Real checks of `proxy_auth_handler` against Squid with NTLM and Kerberos
+# (see compose.yml). Outside the workspace: sspi and its dependencies stay out
+# of the library's lock file.
+[package]
+name = "proxy-auth-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+centrifuge-client = { path = "../../crates/centrifuge-client" }
+base64 = "0.22"
+http = "1"
+sspi = { version = "0.23.1", features = ["network_client"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

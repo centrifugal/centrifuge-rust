@@ -169,7 +169,13 @@ let client = Client::builder_with_transports([
 .build()?;
 ```
 
-The first round tries each transport at once. After that, the transport that worked is kept. HTTP-streaming uses Centrifugo's bidirectional emulation: commands go to `/emulation` on the same origin. Proxies are HTTP(S) CONNECT (Basic auth) or SOCKS5 (username/password, local or remote DNS). They can come from the environment (`HTTPS_PROXY`, `NO_PROXY`, …), from the OS (macOS, Windows), or be decided per endpoint with `ProxyConfig::custom`. `client.set_proxy()` changes them for the next connect. Plain `ws://` and `http://` endpoints also go through an HTTP proxy with CONNECT, to port 80, which some proxies refuse by default (Squid allows CONNECT only to TLS ports): use `wss://`/`https://` behind such a proxy.
+The first round tries each transport at once. After that, the transport that worked is kept. HTTP-streaming uses Centrifugo's bidirectional emulation: commands go to `/emulation` on the same origin. Proxies are HTTP(S) CONNECT (Basic auth, or any login through your own handler, see below) or SOCKS5 (username/password, local or remote DNS). They can come from the environment (`HTTPS_PROXY`, `NO_PROXY`, …), from the OS (macOS, Windows), or be decided per endpoint with `ProxyConfig::custom`. `client.set_proxy()` changes them for the next connect. Plain `ws://` and `http://` endpoints also go through an HTTP proxy with CONNECT, to port 80, which some proxies refuse by default (Squid allows CONNECT only to TLS ports): use `wss://`/`https://` behind such a proxy.
+
+#### NTLM, Kerberos and other proxy logins
+
+Corporate HTTP proxies often ask for NTLM or Kerberos rather than a password. The client doesn't do these itself, so it needs no extra dependencies. Give it a `proxy_auth_handler` instead: the client calls your code with the proxy's challenge, you return the next header using any library you like (for example `sspi`), and the client does the rest. [examples/proxy-auth](examples/proxy-auth) has a complete handler for both, tested against Squid.
+
+A wrong password retried on every reconnect can lock the user's account. When `ctx.failures` is above zero, pause until the user changes the password or about 15 minutes have passed.
 
 ### Desktop apps and Tauri
 

@@ -27,6 +27,8 @@ pub(crate) struct BuildCheck<'a> {
     pub(crate) proxy: &'a ProxyConfig,
     pub(crate) tls: &'a TlsConfig,
     pub(crate) proxy_set: bool,
+    /// `proxy_auth_handler` was set.
+    pub(crate) proxy_auth_handler: bool,
     pub(crate) tls_set: bool,
     /// Non-empty `http_headers`.
     pub(crate) http_headers: bool,
@@ -140,6 +142,11 @@ mod browser {
     pub(super) fn check_build(c: &BuildCheck<'_>, has: impl Fn(&str) -> bool) -> Result<(), Error> {
         if c.proxy_set {
             return refuse("the browser decides the proxy: remove proxy()");
+        }
+        if c.proxy_auth_handler {
+            return refuse(
+                "the browser authenticates to proxies itself: remove proxy_auth_handler()",
+            );
         }
         if c.tls_set {
             return refuse("the browser verifies certificates: remove tls()");
@@ -278,6 +285,7 @@ mod tests {
             proxy,
             tls,
             proxy_set: false,
+            proxy_auth_handler: false,
             tls_set: false,
             http_headers: false,
             event_delivery: EventDelivery::Inline,
@@ -412,6 +420,13 @@ mod tests {
                     ..base()
                 },
                 "remove proxy()",
+            ),
+            (
+                BuildCheck {
+                    proxy_auth_handler: true,
+                    ..base()
+                },
+                "remove proxy_auth_handler()",
             ),
             (
                 BuildCheck {
