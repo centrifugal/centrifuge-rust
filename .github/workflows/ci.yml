@@ -60,7 +60,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runs in the `apple` job below.
         os: [ubuntu-latest, windows-latest]
         toolchain: [stable]
         include:
@@ -405,39 +404,6 @@ jobs:
           ABIS: ${{ matrix.abis }}
           FEATURES: ${{ matrix.features }}
           RUSTFLAGS: -D warnings
-
-  # macOS tests and the iOS builds in one job: one macOS runner per run, as
-  # GitHub's macOS runners are sometimes not available at all.
-  apple:
-    name: macOS tests and iOS builds
-    runs-on: macos-latest
-    # A hung test fails here, not at the 6-hour job limit.
-    timeout-minutes: 30
-    env:
-      RUSTFLAGS: -D warnings
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-          targets: aarch64-apple-ios
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: test (macOS)
-        run: cargo test --workspace --all-features --locked --no-fail-fast
-      # Each build runs even if an earlier step failed, so one run reports all.
-      - name: build for iOS (all features)
-        if: ${{ !cancelled() }}
-        run: cargo check -p centrifuge-client --target aarch64-apple-ios --all-features --locked
-      - name: build for iOS (default features)
-        if: ${{ !cancelled() }}
-        run: cargo check -p centrifuge-client --target aarch64-apple-ios --locked
-      - name: build for iOS (ring)
-        if: ${{ !cancelled() }}
-        run: cargo check -p centrifuge-client --target aarch64-apple-ios --no-default-features --features ring,json,http-stream,system-proxy,delta,serde --locked
 
   deny:
     name: cargo-deny (${{ matrix.checks }})

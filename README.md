@@ -233,7 +233,7 @@ Tested in Chrome and Firefox. Service Workers aren't supported.
 
 - **Protocol:** the Centrifugo client protocol v2 (Centrifugo v4 and newer). HTTP-streaming needs Centrifugo v5 or newer with `http_stream` enabled. Tested against Centrifugo v6.10.
 - **Runtime:** Tokio (multi-thread or current-thread).
-- **Platforms:** Linux, macOS, Windows; iOS and Android build in CI but aren't tested there. Android needs one `centrifuge::android::init_with_env` call (the platform verifier's JNI setup) before `build()`, or a `rustls::ClientConfig` of your own, and takes no extra roots ([spec §3.4 and §5.2](docs/spec.md)). Browsers (`wasm32-unknown-unknown`): Chrome and Firefox, tested in CI (see [In the browser (WASM)](#in-the-browser-wasm)).
+- **Platforms:** Linux, macOS, Windows, iOS, Android. CI tests on Linux and Windows and builds for Android; macOS and iOS are not covered by CI. Android needs one `centrifuge::android::init_with_env` call (the platform verifier's JNI setup) before `build()`, or a `rustls::ClientConfig` of your own, and takes no extra roots ([spec §3.4 and §5.2](docs/spec.md)). Browsers (`wasm32-unknown-unknown`): Chrome and Firefox, tested in CI (see [In the browser (WASM)](#in-the-browser-wasm)).
 - **MSRV:** Rust 1.85. Raising it is a minor-version change, noted in the [changelog](CHANGELOG.md).
 
 ## Differences from centrifuge-js
