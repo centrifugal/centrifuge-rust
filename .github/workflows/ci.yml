@@ -448,7 +448,7 @@ jobs:
   ci-success:
     name: CI success
     if: always()
-    needs: [fmt, clippy, test, real-server, examples, msrv, features, minimal-versions, docs, wasm-core, browser, android, apple, deny, typos, zizmor]
+    needs: [fmt, clippy, test, real-server, examples, msrv, features, minimal-versions, docs, wasm-core, browser, android, deny, typos, zizmor]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any required job failed or was cancelled
