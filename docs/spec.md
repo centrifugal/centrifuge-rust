@@ -604,7 +604,37 @@ pub enum ProxyTarget { Direct, Http { .. }, Socks5 { .. } }  // ProxyTarget::htt
 - Plain `ws://`/`http://` endpoints are tunnelled with CONNECT too (to port 80), never sent as absolute-URI proxy requests, so both transports share one path. Proxies that allow CONNECT only to TLS ports (Squid's default) refuse it; the docs say to use `wss://`/`https://` there.
 - `NO_PROXY` matching follows curl rules (host suffixes, `*`, IPs; CIDR in phase 2).
 - Proxy credentials are never logged.
-- **Proxy auth is Basic (HTTP) and username/password (SOCKS5) only.** NTLM and Kerberos (Negotiate) aren't supported. The documented workaround for NTLM-only corporate proxies is a local helper such as Px or Cntlm, used as a plain HTTP proxy. Native NTLM/Kerberos is added only if users confirm they need it. The users who asked for proxy support are being asked.
+- **Proxy auth built in: Basic (HTTP) and username/password (SOCKS5).** Anything else an HTTP proxy asks for (NTLM, Kerberos/Negotiate, Digest, tokens) goes through the app's `ProxyAuthHandler`, below: the client runs the CONNECT round trips, the app computes the header values with the library it chooses (SSPI, GSSAPI, `sspi`, …), so the client takes no dependency for it (§15 #15). A local helper such as Px or Cntlm, used as a plain HTTP proxy, remains a workaround that needs no code.
+- **`ClientBuilder::proxy_auth_handler(impl ProxyAuthHandler)`** applies to every HTTP(S) proxy, however it was chosen (`System`, `FromEnv`, `Http`, `Custom`, `set_proxy`). SOCKS5 keeps username/password only: its GSSAPI method (RFC 1961) exchanges binary tokens rather than headers, and may require wrapping every byte of the tunnel, so it isn't built until asked for; a `protocol` field in the context and a defaulted trait method could add it without breaking handlers. Native only: a browser authenticates to proxies itself, so setting it fails `build()` there. No runtime setter.
+
+  ```rust
+  pub trait ProxyAuthHandler: Send + Sync + 'static {
+      fn start(&self, ctx: &ProxyAuthContext<'_>) -> Box<dyn ProxyAuthSession>;  // one per handshake
+  }
+  pub trait ProxyAuthSession: Send {
+      // After each 407, its Proxy-Authenticate values as received; the next Proxy-Authorization, or None to give up.
+      fn step<'a>(&'a mut self, challenges: &'a [HeaderValue]) -> BoxFuture<'a, Result<Option<HeaderValue>, BoxError>>;
+      // 2xx, with any final Proxy-Authenticate values (Kerberos mutual auth); an error rejects the tunnel.
+      fn finish(&mut self, challenges: &[HeaderValue]) -> Result<(), BoxError> { Ok(()) }
+  }
+  #[non_exhaustive]
+  pub struct ProxyAuthContext<'a> {
+      pub proxy: &'a Url,                      // its host gives the Kerberos name, HTTP/<host>
+      pub target: &'a str,                     // host:port
+      pub proxy_certificate: Option<&'a [u8]>, // https:// proxy: its certificate (DER), for channel binding
+      pub failures: u32,                       // failed handshakes with this proxy in a row, 0 after a success
+  }
+  ```
+
+  - The first CONNECT carries Basic credentials if `ProxyAuth` has them, else none. The handler is used only on a 407, Basic included (the proxy may want Negotiate instead).
+  - A session lives on one connection: NTLM's messages must share it. The client reads a 407's body (`Content-Length` or chunked) to keep the connection, and sends `Proxy-Connection: Keep-Alive` when a handler is set, as some proxies close after a 407 without it. If the proxy closes after a 407 the session hasn't answered yet, the client reconnects and goes on. If it closes after the session sent something, the attempt fails: the handshake was bound to that connection, and starting over would be another login.
+  - A session takes at most two steps (NTLM needs two, Kerberos one); a 407 after that is a rejection. The `step` docs say so too: a 407 after your last message is a rejection, return `None`.
+  - **Account lockout.** Every retry with a wrong password is a failed login, and the client retries forever. `failures` counts handshakes with that proxy (`scheme://host:port`) that failed in a row: the proxy rejected them, or the step returned an error or panicked (Kerberos with a wrong password fails at the KDC, before the proxy sees a header). A step returning `None` doesn't count. It is per proxy, so one proxy's wrong password doesn't stop the handler with another, and resets on the next successful handshake with that proxy. A handler gives up (returns `None` from its first step, contacting nothing) while it's above zero, until the user changes the credentials or a while has passed (lockout windows are typically 15 to 30 minutes): giving up for good would also stop the client after a passing outage, since an unreachable KDC counts too. The handler is long-lived, so it can keep that time itself.
+  - A step's future must not block: a blocking library (a synchronous Kerberos client) goes in `spawn_blocking`.
+  - Errors: giving up, a handler error, a panic (caught) or a rejection end the attempt with the same transport error as an unanswered 407 (`status: Some(407)`), with the reason in the message; the client retries with backoff. The whole handshake counts toward `handshake_timeout`, so a stuck KDC can't hang a connect. Header values and tokens are never logged.
+  - Parallel connects (the first round tries each transport at once) call `start` concurrently; each connection has its own session.
+  - The client never parses challenges or tokens: new schemes need nothing from it. Methods added to the traits later get default implementations.
+  - Tested against a scripted proxy (`tests/proxy_auth.rs`) and, locally, against Squid with real NTLM and Kerberos (an MIT KDC) through the `sspi` crate (`examples/proxy-auth`).
 - Changing the proxy at runtime: `client.set_proxy(ProxyConfig)` takes effect on the next connect attempt (phase 1). The app can call `disconnect()` + `connect()` to apply it at once.
 - TLS trust: by default the OS verifier via `rustls-platform-verifier`, which uses the OS store and its trust settings. On Linux it uses the system bundle (`SSL_CERT_FILE` honoured); no roots are bundled (§15 #26). Corporate TLS-inspecting proxies install their CA in the OS store, so the OS store must be used (§3.2). `TlsConfig` can add PEM CAs (`Verifier::new_with_extra_roots`), skip verification for development only (`danger_accept_invalid_certs`, which logs a warning on every connect), or take a full `rustls::ClientConfig` behind the `rustls-config` feature.
 - **Mobile** (the platform table and rules are in §3.4). iOS verifies with the Security framework, as macOS does, extra roots included, and needs no setup. On Android the platform verifier asks the system trust manager through JNI and takes no extra roots (rustls-platform-verifier 0.7 has no `Verifier::new_with_extra_roots` there), so a `TlsConfig` with PEM CAs fails `build()` with `Error::Configuration` instead of dropping them. The app does the verifier's Android setup before `build()`: the verifier's Kotlin component in its Gradle build (kept out of Proguard, its version identical to the `rustls-platform-verifier-android` crate in `Cargo.lock`, which the verifier's Gradle snippet reads from the lockfile), and one call to `centrifuge::android::init_with_env` (or `init_with_refs`, `init_with_runtime`) with the JNI env and an Android `Context`. The setup is process-wide (the verifier keeps one Android runtime per process), so one call covers every client. These wrap the verifier's own `init_*` functions, so the setup reaches the same copy of rustls-platform-verifier the client links; an app calling the verifier directly could initialise a different version and leave the client's copy unset. Repeated calls, or a call after something else set up the same copy, do nothing, so an app that already sets up rustls-platform-verifier another way (directly or through another library) still calls the wrapper once: the client can't see that setup, only its own calls. The documented native-method example takes `EnvUnowned` and goes through `with_env`, so no panic unwinds into the JVM; a failed `init_with_env` clears the Java exception it raised, so the env stays usable. The client remembers that a wrapper succeeded. Until then, `build()` fails with `Error::Configuration` if a connection known at build time uses TLS (a `wss://` or `https://` endpoint, an `https://` `emulation_endpoint` with HTTP-streaming, or an explicit `https://` proxy): missing setup is a configuration error, and retrying it would never end. A connection that only turns out to use TLS when it is attempted (an HTTPS proxy from the environment, the OS, a custom proxy function or `set_proxy`) is checked at the start of the attempt, before any DNS or TCP, and fails it as a transport error naming `centrifuge::android::init_with_env`, retried with backoff, so a setup call that lands after `build()` on another thread takes effect on the next attempt. Either way the verifier never panics on its first certificate check, which would kill the connection task without any event. The module is exempt from semver because its signatures use `jni` 0.22 types (re-exported as `centrifuge::android::jni`) and the verifier's `Runtime` trait, both pre-1.0. An app that would rather not touch the JVM passes its own `rustls::ClientConfig` (`rustls-config`, e.g. with `webpki-roots`), which needs no setup and can carry extra roots but no longer follows the device's CA store and its updates. `danger_accept_invalid_certs` doesn't use the verifier either.
@@ -1511,7 +1541,7 @@ Settled with the maintainers, 2026-10-26:
 | 12 | `http_headers` and `emulated_headers`; no option called `headers` | §5.1 |
 | 13 | `set_data()`; the deprecated `getData` isn't offered | §4.3 |
 | 14 | HTTP-streaming fallback in phase 1; fallback reset in phase 2 | §5.8 |
-| 15 | Proxy auth: Basic and SOCKS5 user/pass only; NTLM/Kerberos on demand | §5.2 |
+| 15 | Proxy auth: Basic and SOCKS5 user/pass built in; NTLM, Kerberos and others through the app's `ProxyAuthHandler`, no dependency in the client | §5.2 |
 | 16 | `Option<String>` connection tokens, builder-time handlers, `test-util`, history options builder; JS handler names kept | §4 |
 | 17 | Reconnect backoff resets after the first ping or command reply on every transport | §6.2, §1.1 |
 | 18 | `refresh` push adjusts only an existing client-side refresh schedule | §6.6 |
@@ -1540,9 +1570,6 @@ Settled during implementation, 2026-10-27 (reviewed one by one):
 | 36 | Benchmark comparisons go to the PR job summary, not a comment | §11.1 |
 | 37 | Centrifugo PRO (channel compaction) tests run locally only, not in CI | §11.4 |
 | 38 | The first real release is 0.1.0 | §2 |
-
-Still open:
-- Whether the Tauri users' proxies need NTLM or Kerberos (#15).
 
 ## 16. References
 

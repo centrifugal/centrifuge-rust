@@ -4,6 +4,7 @@
 
 // Wire code: short names mirror the protocol fields (host/phost, u/p).
 #![allow(clippy::similar_names, clippy::many_single_char_names)]
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io;
 use std::net::SocketAddr;
@@ -19,6 +20,7 @@ use url::Url;
 
 use super::uses_tls;
 use crate::config::{ProxyAuth, ProxyConfig, ProxyTarget, TlsConfig};
+use crate::proxy_auth::{ProxyAuthContext, ProxyAuthHandler, ProxyAuthSession};
 use crate::shared::lock;
 
 /// A connected byte stream.
@@ -65,6 +67,12 @@ pub(crate) struct Net {
     /// The whole handshake's timeout; with several addresses, each TCP
     /// attempt gets a share of it.
     handshake_timeout: std::time::Duration,
+    /// Answers 407s that Basic can't (`ClientBuilder::proxy_auth_handler`).
+    pub(crate) proxy_auth: Option<Arc<dyn ProxyAuthHandler>>,
+    /// Failed handshakes in a row per proxy (`ProxyAuthContext::failures`),
+    /// keyed by `scheme://host:port`: one proxy's wrong password says nothing
+    /// about another's.
+    proxy_auth_failures: Mutex<HashMap<String, u32>>,
 }
 
 impl std::fmt::Debug for Net {
@@ -206,6 +214,8 @@ impl Net {
             accept_invalid: tls.accept_invalid,
             lookup: Mutex::new(None),
             handshake_timeout,
+            proxy_auth: None,
+            proxy_auth_failures: Mutex::new(HashMap::new()),
         })
     }
 
@@ -371,6 +381,15 @@ impl Net {
     }
 
     async fn tls_wrap(&self, io: BoxIo, host: &str, alpn: &[&[u8]]) -> Result<BoxIo, NetError> {
+        Ok(Box::pin(self.tls_connect(io, host, alpn).await?))
+    }
+
+    async fn tls_connect(
+        &self,
+        io: BoxIo,
+        host: &str,
+        alpn: &[&[u8]],
+    ) -> Result<tokio_rustls::client::TlsStream<BoxIo>, NetError> {
         if self.accept_invalid {
             tracing::warn!(target: "centrifuge", "TLS certificate verification is disabled (danger_accept_invalid_certs)");
         }
@@ -382,7 +401,155 @@ impl Net {
             .connect(name, io)
             .await
             .map_err(|e| NetError::new(format!("TLS handshake with {host}: {e}")))?;
-        Ok(Box::pin(tls))
+        Ok(tls)
+    }
+
+    /// A connection to an HTTP(S) proxy, and the proxy's certificate when it
+    /// speaks TLS.
+    async fn proxy_conn(&self, purl: &Url) -> Result<(BoxIo, Option<Vec<u8>>), NetError> {
+        let phost = host_of(purl).map_err(|_| NetError::new("proxy URL has no host"))?;
+        let pport = purl.port_or_known_default().unwrap_or(80);
+        let io: BoxIo = Box::pin(self.tcp(&phost, pport).await?);
+        if !uses_tls(purl) {
+            return Ok((io, None));
+        }
+        let tls = self.tls_connect(io, &phost, &[]).await?;
+        let cert = tls
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|c| c.first())
+            .map(|c| c.as_ref().to_vec());
+        Ok((Box::pin(tls), cert))
+    }
+
+    /// Counts a failed handshake with this proxy.
+    fn auth_failed(&self, purl: &Url) {
+        *lock(&self.proxy_auth_failures)
+            .entry(proxy_key(purl))
+            .or_insert(0) += 1;
+    }
+
+    /// A CONNECT tunnel through an HTTP(S) proxy (docs/spec.md §5.2), with
+    /// Basic credentials and, on a 407 they don't answer, the app's
+    /// `ProxyAuthHandler`.
+    async fn http_tunnel(
+        &self,
+        purl: &Url,
+        basic: Option<&str>,
+        host: &str,
+        port: u16,
+    ) -> Result<BoxIo, NetError> {
+        let authority = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        let handler = self.proxy_auth.as_deref();
+        let mut session: Option<Box<dyn ProxyAuthSession>> = None;
+        // Steps of `session`: once it has sent something, its handshake is
+        // bound to the connection (NTLM).
+        let mut steps = 0u32;
+        let mut header: Option<http::HeaderValue> = None;
+        let mut challenged = 0u32;
+        let (mut io, mut cert) = self.proxy_conn(purl).await?;
+        loop {
+            let auth = match &header {
+                Some(h) => Some(h.to_str().map_err(|_| {
+                    NetError::new("proxy auth handler returned a non-ASCII header value")
+                })?),
+                None => basic,
+            };
+            let resp = connect_round(&mut io, &authority, auth, handler.is_some()).await?;
+            if (200..300).contains(&resp.status) {
+                if let Some(s) = session.as_mut() {
+                    s.finish(&resp.challenges).map_err(|e| {
+                        self.auth_failed(purl);
+                        NetError {
+                            status: Some(407),
+                            message: format!("proxy auth handler rejected the proxy: {e}"),
+                        }
+                    })?;
+                    lock(&self.proxy_auth_failures).remove(&proxy_key(purl));
+                }
+                return Ok(io);
+            }
+            let refused = |message: String| NetError {
+                status: Some(resp.status),
+                message,
+            };
+            if resp.status != 407 {
+                return Err(refused(format!(
+                    "proxy refused CONNECT with status {}",
+                    resp.status
+                )));
+            }
+            let Some(h) = handler else {
+                return Err(refused("proxy authentication required (407)".into()));
+            };
+            challenged += 1;
+            // Our header got a 407: the proxy rejected it, unless this is the
+            // challenge the session asked for.
+            let rejected = |net: &Self| {
+                if header.is_some() {
+                    net.auth_failed(purl);
+                }
+            };
+            if challenged > MAX_PROXY_AUTH_ROUNDS {
+                rejected(self);
+                return Err(refused(
+                    "proxy authentication required (407): the proxy rejected the handshake".into(),
+                ));
+            }
+            if !resp.keep_alive {
+                if steps > 0 {
+                    // The handshake is bound to this connection, and starting
+                    // over would be another login attempt (account lockout):
+                    // give up until the next connect attempt.
+                    rejected(self);
+                    return Err(refused(
+                        "proxy authentication required (407): the proxy closed the connection \
+                         during the handshake"
+                            .into(),
+                    ));
+                }
+                (io, cert) = self.proxy_conn(purl).await?;
+            }
+            if steps >= MAX_SESSION_STEPS {
+                // A 407 after the session's last message: the proxy rejected
+                // it. Another step would be another login attempt.
+                rejected(self);
+                return Err(refused(
+                    "proxy authentication required (407): the proxy rejected the handshake".into(),
+                ));
+            }
+            let s = session.get_or_insert_with(|| {
+                h.start(&ProxyAuthContext {
+                    proxy: purl,
+                    target: &authority,
+                    proxy_certificate: cert.as_deref(),
+                    failures: lock(&self.proxy_auth_failures)
+                        .get(&proxy_key(purl))
+                        .copied()
+                        .unwrap_or(0),
+                })
+            });
+            steps += 1;
+            match auth_step(s.as_mut(), &resp.challenges).await {
+                Ok(v) => header = Some(v),
+                Err((message, failed)) => {
+                    // A failure if the proxy rejected our last header, or if
+                    // the handler failed: that may be a failed login itself
+                    // (Kerberos with a wrong password fails at the KDC).
+                    if failed || header.is_some() {
+                        self.auth_failed(purl);
+                    }
+                    return Err(refused(format!(
+                        "proxy authentication required (407){message}"
+                    )));
+                }
+            }
+        }
     }
 
     /// Opens a byte stream to `url`'s host: through the proxy when one applies,
@@ -400,13 +567,8 @@ impl Net {
         let io: BoxIo = match route {
             Route::Direct => Box::pin(self.tcp(&host, port).await?),
             Route::Http { url: purl, auth } => {
-                let phost = host_of(&purl).map_err(|_| NetError::new("proxy URL has no host"))?;
-                let pport = purl.port_or_known_default().unwrap_or(80);
-                let mut io: BoxIo = Box::pin(self.tcp(&phost, pport).await?);
-                if uses_tls(&purl) {
-                    io = self.tls_wrap(io, &phost, &[]).await?;
-                }
-                http_connect(io, &host, port, auth.as_deref()).await?
+                self.http_tunnel(&purl, auth.as_deref(), &host, port)
+                    .await?
             }
             Route::Socks5 {
                 url: purl,
@@ -490,29 +652,136 @@ fn host_of(url: &Url) -> Result<String, NetError> {
     }
 }
 
-/// An HTTP CONNECT tunnel (docs/spec.md §5.2).
-async fn http_connect(
-    mut io: BoxIo,
-    host: &str,
-    port: u16,
+/// A proxy's identity for its failure count: `scheme://host:port`, without
+/// credentials or path.
+fn proxy_key(purl: &Url) -> String {
+    format!(
+        "{}://{}:{}",
+        purl.scheme(),
+        purl.host_str().unwrap_or_default(),
+        purl.port_or_known_default().unwrap_or(0)
+    )
+}
+
+/// The session's next header; on failure, what to add to the 407 message
+/// and whether it counts as a failed handshake (an error or a panic does,
+/// giving up doesn't).
+async fn auth_step(
+    s: &mut dyn ProxyAuthSession,
+    challenges: &[http::HeaderValue],
+) -> Result<http::HeaderValue, (String, bool)> {
+    match std::panic::AssertUnwindSafe(s.step(challenges))
+        .catch_unwind()
+        .await
+    {
+        Ok(Ok(Some(v))) => Ok(v),
+        Ok(Ok(None)) => Err((String::new(), false)),
+        Ok(Err(e)) => Err((format!(": proxy auth handler failed: {e}"), true)),
+        Err(_) => Err((": proxy auth handler panicked".into(), true)),
+    }
+}
+
+/// 407s one tunnel may get: NTLM needs two, plus one when the proxy closed
+/// the connection in between.
+const MAX_PROXY_AUTH_ROUNDS: u32 = 4;
+
+/// Steps one session may take: NTLM needs two, Kerberos one. A 407 after
+/// that is a rejection, and answering it would be another login attempt.
+const MAX_SESSION_STEPS: u32 = 2;
+
+/// The head and body of a CONNECT response may not exceed this.
+const MAX_CONNECT_RESPONSE: usize = 64 * 1024;
+
+/// A CONNECT response, its body read when the connection stays open.
+struct ConnectResponse {
+    status: u16,
+    /// `Proxy-Authenticate` values, as received.
+    challenges: Vec<http::HeaderValue>,
+    /// The connection can carry the next CONNECT.
+    keep_alive: bool,
+}
+
+/// One CONNECT request and its response (docs/spec.md §5.2). On a 2xx, `io`
+/// is the tunnel: nothing past the response head is read.
+async fn connect_round(
+    io: &mut BoxIo,
+    authority: &str,
     auth: Option<&str>,
-) -> Result<BoxIo, NetError> {
-    let authority = if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
+    keep_alive: bool,
+) -> Result<ConnectResponse, NetError> {
     let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
     if let Some(a) = auth {
         let _ = write!(req, "Proxy-Authorization: {a}\r\n");
     }
+    if keep_alive {
+        // Some proxies close after a 407 without it, which breaks NTLM.
+        req.push_str("Proxy-Connection: Keep-Alive\r\n");
+    }
     req.push_str("\r\n");
     io.write_all(req.as_bytes()).await?;
+    let head = read_head(io).await?;
+    let text = String::from_utf8_lossy(&head);
+    let mut lines = text.split("\r\n");
+    let first = lines.next().unwrap_or_default();
+    let http10 = first.starts_with("HTTP/1.0");
+    let status: u16 = first
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut challenges = Vec::new();
+    let mut length = None;
+    let mut chunked = false;
+    let mut close = false;
+    let mut keep = false;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "proxy-authenticate" => {
+                if let Ok(v) = http::HeaderValue::from_str(value) {
+                    challenges.push(v);
+                }
+            }
+            "content-length" => length = value.parse::<usize>().ok(),
+            "transfer-encoding" => chunked = value.to_ascii_lowercase().contains("chunked"),
+            "connection" | "proxy-connection" => {
+                let v = value.to_ascii_lowercase();
+                close |= v.contains("close");
+                keep |= v.contains("keep-alive");
+            }
+            _ => {}
+        }
+    }
+    let mut keep_alive = !close && (!http10 || keep);
+    if !(200..300).contains(&status) && keep_alive {
+        // The body, so the next CONNECT starts on a clean connection.
+        keep_alive = if chunked {
+            read_chunked(io, MAX_CONNECT_RESPONSE).await?
+        } else if let Some(n) = length.filter(|n| *n <= MAX_CONNECT_RESPONSE) {
+            let mut body = vec![0u8; n];
+            io.read_exact(&mut body).await?;
+            true
+        } else {
+            // Unknown or too long: the body runs to the end of the connection.
+            false
+        };
+    }
+    Ok(ConnectResponse {
+        status,
+        challenges,
+        keep_alive,
+    })
+}
+
+/// Exactly the response head: on a 2xx, the tunnel's first bytes belong to TLS.
+async fn read_head(io: &mut BoxIo) -> Result<Vec<u8>, NetError> {
     let mut buf = Vec::with_capacity(512);
     let mut byte = [0u8; 1];
-    // Read exactly the response head: the tunnel's first bytes belong to TLS.
     while !buf.ends_with(b"\r\n\r\n") {
-        if buf.len() > 16 * 1024 {
+        if buf.len() > MAX_CONNECT_RESPONSE {
             return Err(NetError::new("proxy CONNECT response too large"));
         }
         if io.read(&mut byte).await? == 0 {
@@ -520,24 +789,51 @@ async fn http_connect(
         }
         buf.push(byte[0]);
     }
-    let head = String::from_utf8_lossy(&buf);
-    let status: u16 = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    if !(200..300).contains(&status) {
-        let message = if status == 407 {
-            "proxy authentication required (407)".to_string()
-        } else {
-            format!("proxy refused CONNECT with status {status}")
+    Ok(buf)
+}
+
+/// Reads a chunked body; false when it's longer than `max` (the connection
+/// is then given up).
+async fn read_chunked(io: &mut BoxIo, max: usize) -> Result<bool, NetError> {
+    let mut total = 0usize;
+    loop {
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        while !line.ends_with(b"\r\n") {
+            if line.len() > 1024 {
+                return Ok(false);
+            }
+            if io.read(&mut byte).await? == 0 {
+                return Err(NetError::new("proxy closed the connection during CONNECT"));
+            }
+            line.push(byte[0]);
+        }
+        let text = String::from_utf8_lossy(&line[..line.len() - 2]);
+        let size = text.split(';').next().unwrap_or_default().trim();
+        let Ok(n) = usize::from_str_radix(size, 16) else {
+            return Ok(false);
         };
-        return Err(NetError {
-            status: Some(status),
-            message,
-        });
+        total += n;
+        if total > max {
+            return Ok(false);
+        }
+        if n == 0 {
+            // Trailers, up to the empty line.
+            let mut tail = Vec::new();
+            while !(tail.ends_with(b"\r\n") && (tail.len() == 2 || tail.ends_with(b"\r\n\r\n"))) {
+                if tail.len() > 1024 {
+                    return Ok(false);
+                }
+                if io.read(&mut byte).await? == 0 {
+                    return Err(NetError::new("proxy closed the connection during CONNECT"));
+                }
+                tail.push(byte[0]);
+            }
+            return Ok(true);
+        }
+        let mut chunk = vec![0u8; n + 2];
+        io.read_exact(&mut chunk).await?;
     }
-    Ok(io)
 }
 
 enum Target {
