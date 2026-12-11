@@ -653,6 +653,7 @@ pub struct ClientBuilder {
     /// can't serve fails `build()`, while the default is best effort.
     tls_set: bool,
     proxy_set: bool,
+    connector: Option<crate::connector::ConnectFn>,
     // Only the browser's `fetch` reads it.
     #[cfg_attr(
         not(all(target_arch = "wasm32", feature = "http-stream")),
@@ -701,6 +702,7 @@ impl ClientBuilder {
             proxy: ProxyConfig::default(),
             tls_set: false,
             proxy_set: false,
+            connector: None,
             credentials: None,
             event_delivery: EventDelivery::default(),
             handlers: ClientHandlers::default(),
@@ -853,6 +855,40 @@ impl ClientBuilder {
         self
     }
 
+    /// Makes every connection with the app's own code: `f` returns a byte
+    /// stream to the requested host and port, and the client runs WebSocket
+    /// or HTTP-streaming over it, with TLS on top for `wss://` and
+    /// `https://`. For paths the client doesn't know: PAC files, SSH tunnels,
+    /// Tor, other proxy types, custom DNS, or socket options.
+    ///
+    /// Proxy settings don't apply: the connector decides the path, and
+    /// setting [`proxy`](Self::proxy) too fails `build()`. Both transports
+    /// use it, HTTP-streaming for its stream and for its emulation requests,
+    /// so it's called once per connection and may run concurrently.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), centrifuge::Error> {
+    /// let client = centrifuge::Client::builder("wss://example.com/connection/websocket")
+    ///     .connector(|req| async move {
+    ///         // Any AsyncRead + AsyncWrite: here, plain TCP.
+    ///         tokio::net::TcpStream::connect((req.host.as_str(), req.port)).await
+    ///     })
+    ///     .build()?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// Not in a browser, which makes its own connections: setting it fails
+    /// `build()` there.
+    pub fn connector<F, Fut, S>(mut self, f: F) -> Self
+    where
+        F: Fn(crate::ConnectRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::io::Result<S>> + Send + 'static,
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        self.connector = Some(crate::connector::boxed(f));
+        self
+    }
+
     /// The browser `fetch` credentials mode for HTTP-streaming. Default:
     /// [`Credentials::SameOrigin`]. Browser only: other targets have no
     /// ambient credentials for it to include or omit, so it has no effect
@@ -976,11 +1012,18 @@ impl ClientBuilder {
             proxy: &self.proxy,
             tls: &self.tls,
             proxy_set: self.proxy_set,
+            connector: self.connector.is_some(),
             tls_set: self.tls_set,
             http_headers: !self.http_headers.is_empty(),
             event_delivery: self.event_delivery,
         })?;
-        let net = Arc::new(Net::new(self.proxy, &self.tls, self.handshake_timeout)?);
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut net = Net::new(self.proxy, &self.tls, self.handshake_timeout)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            net.connector = self.connector;
+        }
+        let net = Arc::new(net);
 
         let core = Core::new(CoreConfig {
             protocol: self.protocol,
