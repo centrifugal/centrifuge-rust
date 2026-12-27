@@ -303,6 +303,8 @@ pub struct TlsConfig {
     pub(crate) accept_invalid: bool,
     #[cfg(all(feature = "rustls-config", not(target_arch = "wasm32")))]
     pub(crate) custom: Option<Arc<rustls::ClientConfig>>,
+    #[cfg(all(feature = "rustls-config", not(target_arch = "wasm32")))]
+    pub(crate) provider: Option<Arc<rustls::crypto::CryptoProvider>>,
 }
 
 impl std::fmt::Debug for TlsConfig {
@@ -366,6 +368,26 @@ impl TlsConfig {
             return false;
         }
         !self.accept_invalid
+    }
+
+    /// Uses this rustls crypto provider for this client, instead of the one
+    /// installed for the process or the built-in `aws-lc-rs`. Meant for
+    /// libraries, which shouldn't install a process-wide provider. Certificates
+    /// are still checked by the OS, with any roots from
+    /// [`add_root_pem`](Self::add_root_pem). Exempt from semver guarantees,
+    /// because rustls is pre-1.0.
+    ///
+    /// No effect on a config from
+    /// [`rustls_client_config`](Self::rustls_client_config), which has its own
+    /// provider.
+    #[cfg(all(feature = "rustls-config", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn crypto_provider(
+        mut self,
+        provider: impl Into<Arc<rustls::crypto::CryptoProvider>>,
+    ) -> Self {
+        self.provider = Some(provider.into());
+        self
     }
 
     /// Uses a fully custom rustls configuration. Exempt from semver guarantees,

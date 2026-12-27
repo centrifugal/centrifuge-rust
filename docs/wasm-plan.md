@@ -252,9 +252,8 @@ available on wasm unchanged.
   `rustls-platform-verifier`, `tokio-rustls`, `tokio-tungstenite`, and
   tokio's `rt`, `time`, `net` and `io-util`. Tokio on wasm resolves to
   `sync` and `macros` only.
-- `rustls` can't be a wasm dependency: the `aws-lc-rs` (default) and `ring`
-  features enable `rustls/aws_lc_rs` / `rustls/ring` on every declaration of
-  `rustls`, which pulls `aws-lc-sys` into the wasm build, and Cargo rejects
+- `rustls` can't be a wasm dependency: the `aws-lc-rs` feature (default)
+  enables `rustls/aws_lc_rs` on every declaration of `rustls`, which pulls `aws-lc-sys` into the wasm build, and Cargo rejects
   the same crate under a second name. `TlsConfig` uses `rustls-pki-types`
   directly instead, the crate `rustls` re-exports its certificate types
   from. So `TlsConfig` is the same type on both targets, with no `cfg`

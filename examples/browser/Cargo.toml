@@ -11,8 +11,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Default features: the crypto provider ones only matter natively (when the
-# workspace builds this crate on its own); a browser build ignores them.
+# Default features: the crypto provider one only matters natively (when the
+# workspace builds this crate on its own); a browser build ignores it.
 centrifuge-client = { path = "../../crates/centrifuge-client" }
 js-sys = "0.3.77"
 wasm-bindgen = "0.2.100"

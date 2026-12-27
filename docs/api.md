@@ -251,6 +251,7 @@ impl TlsConfig {
     pub fn new() -> Self;                                    // OS trust store (rustls-platform-verifier)
     pub fn add_root_pem(self, pem: &[u8]) -> Result<Self, Error>;
     pub fn danger_accept_invalid_certs(self) -> Self;        // development only; warns on every connect
+    pub fn crypto_provider(self, provider: impl Into<Arc<CryptoProvider>>) -> Self;  // feature "rustls-config", semver-exempt
     pub fn rustls_client_config(cfg: rustls::ClientConfig) -> Self;  // feature "rustls-config", semver-exempt
 }
 ```
@@ -278,11 +279,10 @@ pub use bytes::Bytes;
 | `json` | yes | JSON codec |
 | `http-stream` | yes | HTTP-streaming transport and fallback |
 | `system-proxy` | yes | OS proxy settings |
-| `aws-lc-rs` | yes | rustls crypto provider |
-| `ring` | no | Alternative crypto provider |
+| `aws-lc-rs` | yes | Built-in rustls crypto provider; one the app installed takes precedence |
 | `delta` | yes | Fossil delta decoding |
 | `serde` | yes | `*_json` helpers |
-| `rustls-config` | no | Raw `rustls::ClientConfig` (semver-exempt) |
+| `rustls-config` | no | A rustls crypto provider or a raw `rustls::ClientConfig` in `TlsConfig` (semver-exempt) |
 | `test-util` | no | Constructors for events and results, for unit-testing handlers |
 
 ## Notes for the API docs

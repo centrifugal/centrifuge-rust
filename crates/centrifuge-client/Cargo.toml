@@ -92,9 +92,9 @@ json = ["centrifuge-client-core/json"]
 http-stream = ["dep:hyper", "dep:http-body-util"]
 # OS proxy settings (macOS System Configuration, Windows registry).
 system-proxy = ["hyper-util/client-proxy-system"]
-# rustls crypto provider: exactly one is used (aws-lc-rs when both are on).
+# The built-in rustls crypto provider, used unless the app installed its own
+# (`CryptoProvider::install_default`). Without it the app must install one.
 aws-lc-rs = ["rustls/aws_lc_rs", "tokio-rustls/aws_lc_rs"]
-ring = ["rustls/ring", "tokio-rustls/ring"]
 # Fossil delta decoding (always compiled into the core; the flag gates asking for it).
 delta = []
 # Typed JSON helpers (`publish_json`, `Publication::json`, …).
