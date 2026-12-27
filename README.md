@@ -20,7 +20,7 @@ The official Rust real-time client SDK for [Centrifugo](https://centrifugal.dev)
 
 ```toml
 [dependencies]
-centrifuge-client = "0.1"
+centrifuge-client = "0.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 ```
 
@@ -171,6 +171,28 @@ let client = Client::builder_with_transports([
 
 The first round tries each transport at once. After that, the transport that worked is kept. HTTP-streaming uses Centrifugo's bidirectional emulation: commands go to `/emulation` on the same origin. Proxies are HTTP(S) CONNECT (Basic auth) or SOCKS5 (username/password, local or remote DNS). They can come from the environment (`HTTPS_PROXY`, `NO_PROXY`, …), from the OS (macOS, Windows), or be decided per endpoint with `ProxyConfig::custom`. `client.set_proxy()` changes them for the next connect. Plain `ws://` and `http://` endpoints also go through an HTTP proxy with CONNECT, to port 80, which some proxies refuse by default (Squid allows CONNECT only to TLS ports): use `wss://`/`https://` behind such a proxy.
 
+### Choosing the TLS crypto provider
+
+TLS uses [rustls](https://docs.rs/rustls) with `aws-lc-rs`, and you don't need to set anything up. If your app installs its own rustls crypto provider, the client uses that one instead.
+
+To use only your own, for example `ring`, turn off the default features and list the ones you need without `aws-lc-rs`:
+
+```toml
+centrifuge-client = { version = "0.2", default-features = false, features = ["json", "http-stream", "system-proxy", "delta", "serde"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+```
+
+Then install it once, at the start of `main`, before building a client:
+
+```rust
+#[allow(deprecated)] // rustls 0.23.48+ warns that ring has no post-quantum key exchange
+rustls::crypto::ring::default_provider()
+    .install_default()
+    .expect("a crypto provider is already installed");
+```
+
+The provider is shared by the whole process, so leave installing it to the app. A library can pass its own `rustls::ClientConfig` instead (the `rustls-config` feature). Without any provider, `build()` returns an error.
+
 ### Desktop apps and Tauri
 
 The client keeps running with no window open, and notices on its own when the machine wakes from sleep. In Tauri (2.x), build it in `setup` with an explicit runtime, keep it in managed state, and forward events to the webview:
@@ -222,8 +244,7 @@ Tested in Chrome and Firefox. Service Workers aren't supported.
 | `json` | yes | JSON protocol (Protobuf, the default protocol, is always built in) |
 | `http-stream` | yes | HTTP-streaming transport and fallback |
 | `system-proxy` | yes | OS proxy settings (macOS, Windows) |
-| `aws-lc-rs` | yes | rustls crypto provider |
-| `ring` | no | the alternative rustls crypto provider |
+| `aws-lc-rs` | yes | the built-in TLS crypto provider (see [Choosing the TLS crypto provider](#choosing-the-tls-crypto-provider)) |
 | `delta` | yes | fossil delta compression |
 | `serde` | yes | `publish_json`, `rpc_json`, `.json::<T>()` on events and results |
 | `rustls-config` | no | a raw `rustls::ClientConfig` (exempt from semver: rustls is pre-1.0) |

@@ -179,10 +179,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Without a TLS crypto provider the client is a compile_error! (spec
-      # §3.3); depth 3 covers the codec × transport × provider combinations.
+      # Without the built-in crypto provider the app must install one, or
+      # build() fails (docs/spec.md §3.3).
+      - run: cargo test -p centrifuge-client --no-default-features --features json --test crypto_provider --locked
+        env:
+          RUSTFLAGS: -D warnings
+      # Depth 3 covers the codec × transport × provider combinations.
       # No --locked: --no-dev-deps edits the manifests, so the lock file differs.
-      - run: cargo hack check --workspace --feature-powerset --depth 3 --at-least-one-of aws-lc-rs,ring --exclude-features test-util --no-dev-deps
+      - run: cargo hack check --workspace --feature-powerset --depth 3 --exclude-features test-util --no-dev-deps
         env:
           RUSTFLAGS: -D warnings
 
@@ -363,8 +367,8 @@ jobs:
 
   # Build only: the platform verifier's API differs on mobile (docs/spec.md §5.2).
   # cargo-ndk points aws-lc-rs's C build at the runner's NDK (ANDROID_NDK_HOME).
-  # Three feature sets: with --all-features aws-lc-rs wins over ring, so ring
-  # needs its own run, and the default set is what most apps build.
+  # Three feature sets: everything, the default set most apps build, and the
+  # build for apps that install their own crypto provider.
   android:
     name: builds for Android (${{ matrix.name }})
     runs-on: ubuntu-latest
@@ -380,8 +384,8 @@ jobs:
           - name: default features
             features: ""
             abis: -t arm64-v8a
-          - name: ring
-            features: --no-default-features --features ring,json,http-stream,system-proxy,delta,serde
+          - name: no built-in crypto provider
+            features: --no-default-features --features json,http-stream,system-proxy,delta,serde
             abis: -t arm64-v8a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

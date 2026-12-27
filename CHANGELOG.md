@@ -4,6 +4,19 @@ Release notes are on the [releases page](https://github.com/centrifugal/centrifu
 
 ## [Unreleased]
 
+## [0.2.0]
+
+If you use the default features and don't install a rustls crypto provider, nothing changes for you.
+
+### Removed
+
+- **Breaking:** the `ring` feature. rustls deprecated its ring provider, which has no post-quantum key exchange, and drops it in 0.24. The simplest move is to `aws-lc-rs`, the default. To stay on ring, remove `ring` from this crate's features and install the provider in your app; see "Choosing the TLS crypto provider" in the README.
+
+### Changed
+
+- A rustls crypto provider the app installed with `CryptoProvider::install_default()` is now used for TLS. Before, the client ignored it and always used its own.
+- The client now builds without the `aws-lc-rs` feature. The app must then install a provider before `build()`, or pass its own `rustls::ClientConfig` (feature `rustls-config`); otherwise `build()` fails with `Error::Configuration`. Before, this was a compile error.
+
 ## [0.1.4]
 
 ### Changed

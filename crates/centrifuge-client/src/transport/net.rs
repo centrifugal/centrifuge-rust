@@ -102,21 +102,23 @@ mod base64_lite {
     }
 }
 
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+/// The rustls crypto provider: the one the application installed for the
+/// process (`CryptoProvider::install_default`), else the built-in aws-lc-rs
+/// (docs/spec.md §3.3).
+fn provider() -> Result<Arc<rustls::crypto::CryptoProvider>, crate::Error> {
+    let provider = rustls::crypto::CryptoProvider::get_default().cloned();
     #[cfg(feature = "aws-lc-rs")]
-    {
-        Arc::new(rustls::crypto::aws_lc_rs::default_provider())
-    }
-    #[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
-    {
-        Arc::new(rustls::crypto::ring::default_provider())
-    }
+    let provider =
+        provider.or_else(|| Some(Arc::new(rustls::crypto::aws_lc_rs::default_provider())));
+    provider.ok_or_else(|| {
+        crate::Error::Configuration(
+            "TLS: no rustls crypto provider: enable centrifuge-client's `aws-lc-rs` feature, or \
+             install a provider with rustls::crypto::CryptoProvider::install_default() before \
+             build()"
+                .into(),
+        )
+    })
 }
-
-#[cfg(not(any(feature = "aws-lc-rs", feature = "ring")))]
-compile_error!(
-    "centrifuge-client needs a rustls crypto provider: enable the `aws-lc-rs` (default) or `ring` feature"
-);
 
 /// Accepts any certificate (`danger_accept_invalid_certs`, development only).
 #[derive(Debug)]
@@ -214,7 +216,7 @@ impl Net {
         if let Some(c) = &tls.custom {
             return Ok(c.clone());
         }
-        let provider = provider();
+        let provider = provider()?;
         let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(|e| tls_error(&e))?;

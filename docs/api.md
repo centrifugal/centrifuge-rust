@@ -278,8 +278,7 @@ pub use bytes::Bytes;
 | `json` | yes | JSON codec |
 | `http-stream` | yes | HTTP-streaming transport and fallback |
 | `system-proxy` | yes | OS proxy settings |
-| `aws-lc-rs` | yes | rustls crypto provider |
-| `ring` | no | Alternative crypto provider |
+| `aws-lc-rs` | yes | Built-in rustls crypto provider; one the app installed takes precedence |
 | `delta` | yes | Fossil delta decoding |
 | `serde` | yes | `*_json` helpers |
 | `rustls-config` | no | Raw `rustls::ClientConfig` (semver-exempt) |

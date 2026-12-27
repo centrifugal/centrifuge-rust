@@ -12,8 +12,9 @@ These run in CI on every pull request:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
+cargo test -p centrifuge-client --no-default-features --features json --test crypto_provider --locked
 RUSTDOCFLAGS="--cfg docsrs -D warnings" cargo +nightly doc --workspace --no-deps --all-features
-cargo hack check --workspace --feature-powerset --depth 3 --at-least-one-of aws-lc-rs,ring \
+cargo hack check --workspace --feature-powerset --depth 3 \
   --exclude-features test-util --no-dev-deps        # cargo install cargo-hack
 cargo check -p centrifuge-client-core --target wasm32-unknown-unknown   # rustup target add wasm32-unknown-unknown
 cargo deny check                                    # cargo install cargo-deny
