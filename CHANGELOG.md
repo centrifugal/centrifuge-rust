@@ -4,6 +4,8 @@ Release notes are on the [releases page](https://github.com/centrifugal/centrifu
 
 ## [Unreleased]
 
+## [0.1.4]
+
 ### Changed
 
 - The default `min_reconnect_delay` is now 100 ms (was 500 ms), so the first reconnect attempt happens after 0.1-0.2 s.
