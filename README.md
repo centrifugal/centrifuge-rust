@@ -191,7 +191,15 @@ rustls::crypto::ring::default_provider()
     .expect("a crypto provider is already installed");
 ```
 
-The provider is shared by the whole process, so leave installing it to the app. A library can pass its own `rustls::ClientConfig` instead (the `rustls-config` feature). Without any provider, `build()` returns an error.
+Without any provider, `build()` returns an error.
+
+**Writing a library or a plugin?** An installed provider is shared by the whole process, so leave that to the app. Turn on the `rustls-config` feature and set the provider for your client only. Certificates are still checked by the OS:
+
+```rust
+let client = Client::builder(url)
+    .tls(TlsConfig::new().crypto_provider(rustls::crypto::ring::default_provider()))
+    .build()?;
+```
 
 ### Desktop apps and Tauri
 
@@ -247,7 +255,7 @@ Tested in Chrome and Firefox. Service Workers aren't supported.
 | `aws-lc-rs` | yes | the built-in TLS crypto provider (see [Choosing the TLS crypto provider](#choosing-the-tls-crypto-provider)) |
 | `delta` | yes | fossil delta compression |
 | `serde` | yes | `publish_json`, `rpc_json`, `.json::<T>()` on events and results |
-| `rustls-config` | no | a raw `rustls::ClientConfig` (exempt from semver: rustls is pre-1.0) |
+| `rustls-config` | no | your own rustls crypto provider or `rustls::ClientConfig` in `TlsConfig` (exempt from semver: rustls is pre-1.0) |
 | `test-util` | no | public constructors for events and results, to unit-test your handlers |
 
 ## Compatibility

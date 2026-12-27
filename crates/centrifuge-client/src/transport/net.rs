@@ -102,10 +102,15 @@ mod base64_lite {
     }
 }
 
-/// The rustls crypto provider: the one the application installed for the
-/// process (`CryptoProvider::install_default`), else the built-in aws-lc-rs
-/// (docs/spec.md §3.3).
-fn provider() -> Result<Arc<rustls::crypto::CryptoProvider>, crate::Error> {
+/// The rustls crypto provider: the one set in `tls`, else the one the
+/// application installed for the process (`CryptoProvider::install_default`),
+/// else the built-in aws-lc-rs (docs/spec.md §3.3).
+#[cfg_attr(not(feature = "rustls-config"), allow(unused_variables))]
+fn provider(tls: &TlsConfig) -> Result<Arc<rustls::crypto::CryptoProvider>, crate::Error> {
+    #[cfg(feature = "rustls-config")]
+    if let Some(p) = &tls.provider {
+        return Ok(p.clone());
+    }
     let provider = rustls::crypto::CryptoProvider::get_default().cloned();
     #[cfg(feature = "aws-lc-rs")]
     let provider =
@@ -216,7 +221,7 @@ impl Net {
         if let Some(c) = &tls.custom {
             return Ok(c.clone());
         }
-        let provider = provider()?;
+        let provider = provider(tls)?;
         let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(|e| tls_error(&e))?;

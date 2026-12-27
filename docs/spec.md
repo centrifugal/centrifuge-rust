@@ -143,7 +143,7 @@ Researched 2026-10-26. Versions are the latest stable releases on crates.io that
 | Tests | `tokio` `test-util` (`time::pause`), an in-process fake server (hyper server + tungstenite), `turmoil` 0.7 for seeded network-fault simulation, `cargo-fuzz`, `proptest` for codecs | `turmoil` is the Tokio project's deterministic simulator. It gives the seeded chaos runs (§11.3) reproducible timelines. | `madsim`: intercepts libc, heavier than we need. |
 | Release hygiene | `cargo-semver-checks`, `cargo-hack --feature-powerset`, `cargo-deny`, `cargo-msrv` | Catches API breaks and feature-combination build failures before publishing. | |
 
-**Public dependency policy (C-STABLE).** Only types from stable crates appear in the public API: `bytes`, `http` (1.x, for `HeaderMap`), `url` (2.x) and `tokio` (for `runtime::Handle`). `hyper`, `hyper-util`, `tokio-tungstenite` and `prost` are private implementation details. `rustls` is pre-1.0, so `TlsConfig::rustls_client_config(rustls::ClientConfig)` is the only place it appears. That method is behind the `rustls-config` feature and documented as exempt from the crate's semver guarantees.
+**Public dependency policy (C-STABLE).** Only types from stable crates appear in the public API: `bytes`, `http` (1.x, for `HeaderMap`), `url` (2.x) and `tokio` (for `runtime::Handle`). `hyper`, `hyper-util`, `tokio-tungstenite` and `prost` are private implementation details. `rustls` is pre-1.0, so it appears only in `TlsConfig::rustls_client_config` and `TlsConfig::crypto_provider`. Both are behind the `rustls-config` feature and documented as exempt from the crate's semver guarantees.
 
 **Comparison with `tokio-centrifuge` 0.2.6** (community crate, last release 2025-09-29, ~2.8k lines):
 - What it has: WebSocket via `tokio-tungstenite` with native-tls by default, JSON and Protobuf, reconnect with a backoff strategy, client-side subscriptions, publish, RPC, and callbacks with `anyhow::Error`.
@@ -173,11 +173,11 @@ Cargo features:
 | `system-proxy` | yes | OS proxy settings via `hyper-util/client-proxy-system` (the matcher; the CONNECT and SOCKS5 handshakes are the SDK's own) |
 | `aws-lc-rs` | yes | Built-in rustls crypto provider |
 | `delta` | yes | Fossil delta decoding |
-| `rustls-config` | no | Accept a raw `rustls::ClientConfig` (semver-exempt) |
+| `rustls-config` | no | A rustls crypto provider or a raw `rustls::ClientConfig` in `TlsConfig` (semver-exempt) |
 | `serde` | yes | Typed JSON payload helpers (`publish_json`, `Publication::json`), §4.6 |
 | `test-util` | no | Public constructors for events and results (`#[non_exhaustive]` blocks struct literals), so apps can unit-test their handlers |
 
-**Crypto provider.** `build()` picks the rustls crypto provider in this order: the one inside a custom `rustls::ClientConfig` (`rustls-config`); the process default, if the app installed one (`CryptoProvider::install_default`); the built-in `aws-lc-rs`. With none of them (`aws-lc-rs` off, nothing installed), `build()` fails with `Error::Configuration`, for `ws://` endpoints too: a proxy may still need TLS. The SDK never installs a process default itself, because that choice belongs to the app.
+**Crypto provider.** `build()` picks the rustls crypto provider in this order: the one inside a custom `rustls::ClientConfig` (`rustls-config`); the one set for this client with `TlsConfig::crypto_provider` (`rustls-config`), which is how a library picks a provider without touching the process; the process default, if the app installed one (`CryptoProvider::install_default`); the built-in `aws-lc-rs`. With none of them (`aws-lc-rs` off, nothing installed), `build()` fails with `Error::Configuration`, for `ws://` endpoints too: a proxy may still need TLS. The SDK never installs a process default itself, because that choice belongs to the app.
 
 Workspace layout (internal, not a public contract):
 

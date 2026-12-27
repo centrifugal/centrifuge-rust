@@ -3,14 +3,15 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)] // test code
 
-#[cfg(feature = "aws-lc-rs")]
+#[cfg(all(feature = "aws-lc-rs", feature = "rustls-config"))]
 mod common;
 
-/// The provider the app installed is used, not the built-in one: it offers a
-/// single cipher suite that isn't the default choice, and the server sees it.
-#[cfg(feature = "aws-lc-rs")]
+/// The provider set in `TlsConfig`, then the one the app installed, win over
+/// the built-in one. Each offers a single cipher suite that isn't the default
+/// choice, and the server sees it.
+#[cfg(all(feature = "aws-lc-rs", feature = "rustls-config"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn installed_provider_is_used() {
+async fn provider_precedence() {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -50,10 +51,16 @@ async fn installed_provider_is_used() {
         }
     });
 
-    let connect = || async {
+    let root = || TlsConfig::new().add_root_pem(pem.as_bytes()).unwrap();
+    let only = |suite| {
+        let mut p = aws_lc_rs::default_provider();
+        p.cipher_suites = vec![suite];
+        p
+    };
+    let connect = |tls: TlsConfig| async move {
         let client = Client::builder(format!("wss://localhost:{port}/connection/websocket"))
             .proxy(ProxyConfig::None)
-            .tls(TlsConfig::new().add_root_pem(pem.as_bytes()).unwrap())
+            .tls(tls)
             .build()
             .unwrap();
         client.connect().unwrap();
@@ -61,20 +68,25 @@ async fn installed_provider_is_used() {
         client.close().await;
     };
 
-    // Nothing installed: the built-in provider, and the SDK installs nothing.
-    connect().await;
-    let builtin = suites.recv().await.unwrap();
-    assert_ne!(builtin, CipherSuite::TLS13_CHACHA20_POLY1305_SHA256);
-    assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+    let chacha = aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256;
+    let aes128 = aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256;
 
-    let mut own = aws_lc_rs::default_provider();
-    own.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256];
-    own.install_default().unwrap();
-    connect().await;
+    // Nothing set or installed: the built-in provider.
+    connect(root()).await;
     assert_eq!(
         suites.recv().await.unwrap(),
-        CipherSuite::TLS13_CHACHA20_POLY1305_SHA256
+        CipherSuite::TLS13_AES_256_GCM_SHA384
     );
+    // Set for this client only; the SDK installs nothing.
+    connect(root().crypto_provider(only(chacha))).await;
+    assert_eq!(suites.recv().await.unwrap(), chacha.suite());
+    assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+
+    only(chacha).install_default().unwrap();
+    connect(root()).await;
+    assert_eq!(suites.recv().await.unwrap(), chacha.suite());
+    connect(root().crypto_provider(only(aes128))).await;
+    assert_eq!(suites.recv().await.unwrap(), aes128.suite());
 }
 
 /// No built-in provider and none installed: an error that says what to do.
