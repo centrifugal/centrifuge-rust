@@ -363,7 +363,7 @@ impl Default for CoreConfig {
             emulated_headers: HashMap::new(),
             timeout: Duration::from_secs(5),
             handshake_timeout: Duration::from_secs(5),
-            min_reconnect_delay: Duration::from_millis(500),
+            min_reconnect_delay: Duration::from_millis(100),
             max_reconnect_delay: Duration::from_secs(20),
             max_server_ping_delay: Duration::from_secs(10),
             max_message_size: 64 << 20,

@@ -293,7 +293,7 @@ struct ClientOptions {
     emulation_endpoint: Option<Url>,    // default: "/emulation" on the HTTP-stream endpoint's origin
     timeout: Duration,                  // command timeout, default 5s
     handshake_timeout: Duration,        // TCP + TLS + upgrade, default 5s
-    min_reconnect_delay: Duration,      // default 500ms
+    min_reconnect_delay: Duration,      // default 100ms
     max_reconnect_delay: Duration,      // default 20s
     max_server_ping_delay: Duration,    // default 10s
     tls: Option<TlsConfig>,             // custom TLS connector config
