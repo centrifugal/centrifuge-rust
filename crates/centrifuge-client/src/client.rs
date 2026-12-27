@@ -811,7 +811,7 @@ impl ClientBuilder {
         self
     }
 
-    /// Reconnect backoff minimum (default 500 ms).
+    /// Reconnect backoff minimum (default 100 ms).
     pub fn min_reconnect_delay(mut self, d: Duration) -> Self {
         self.min_reconnect_delay = d;
         self

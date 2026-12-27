@@ -82,7 +82,7 @@ impl ClientBuilder {
     pub fn emulation_endpoint(self, url: impl Into<String>) -> Self;   // default: /emulation on the stream's origin
     pub fn timeout(self, d: Duration) -> Self;                         // 5 s
     pub fn handshake_timeout(self, d: Duration) -> Self;               // 5 s
-    pub fn min_reconnect_delay(self, d: Duration) -> Self;             // 500 ms
+    pub fn min_reconnect_delay(self, d: Duration) -> Self;             // 100 ms
     pub fn max_reconnect_delay(self, d: Duration) -> Self;             // 20 s
     pub fn max_server_ping_delay(self, d: Duration) -> Self;           // 10 s
     pub fn max_message_size(self, bytes: usize) -> Self;               // 64 MiB
