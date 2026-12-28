@@ -27,6 +27,8 @@ pub(crate) struct BuildCheck<'a> {
     pub(crate) proxy: &'a ProxyConfig,
     pub(crate) tls: &'a TlsConfig,
     pub(crate) proxy_set: bool,
+    /// `connector` was set.
+    pub(crate) connector: bool,
     pub(crate) tls_set: bool,
     /// Non-empty `http_headers`.
     pub(crate) http_headers: bool,
@@ -39,6 +41,13 @@ pub(crate) struct BuildCheck<'a> {
 // Infallible on most platforms, not on all.
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn check_build(c: &BuildCheck<'_>) -> Result<(), Error> {
+    if c.proxy_set && c.connector {
+        return Err(Error::Configuration(
+            "proxy() and connector() are both set: the connector decides the path, so remove \
+             proxy()"
+                .into(),
+        ));
+    }
     #[cfg(target_arch = "wasm32")]
     {
         browser::check_build(c, |api| {
@@ -140,6 +149,9 @@ mod browser {
     pub(super) fn check_build(c: &BuildCheck<'_>, has: impl Fn(&str) -> bool) -> Result<(), Error> {
         if c.proxy_set {
             return refuse("the browser decides the proxy: remove proxy()");
+        }
+        if c.connector {
+            return refuse("the browser makes its own connections: remove connector()");
         }
         if c.tls_set {
             return refuse("the browser verifies certificates: remove tls()");
@@ -278,6 +290,7 @@ mod tests {
             proxy,
             tls,
             proxy_set: false,
+            connector: false,
             tls_set: false,
             http_headers: false,
             event_delivery: EventDelivery::Inline,
@@ -412,6 +425,13 @@ mod tests {
                     ..base()
                 },
                 "remove proxy()",
+            ),
+            (
+                BuildCheck {
+                    connector: true,
+                    ..base()
+                },
+                "remove connector()",
             ),
             (
                 BuildCheck {

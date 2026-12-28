@@ -88,6 +88,8 @@ impl ClientBuilder {
     pub fn max_message_size(self, bytes: usize) -> Self;               // 64 MiB
     pub fn tls(self, t: TlsConfig) -> Self;
     pub fn proxy(self, p: ProxyConfig) -> Self;                        // ProxyConfig::System (default)
+    pub fn connector<F, Fut, S>(self, f: F) -> Self                    // the app's own connections; native only
+        where F: Fn(ConnectRequest) -> Fut, Fut: Future<Output = io::Result<S>>, S: AsyncRead + AsyncWrite;
     pub fn event_delivery(self, m: EventDelivery) -> Self;             // Thread (default) | Inline
     // + every on_* handler from Client
 }

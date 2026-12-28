@@ -61,6 +61,7 @@ pub mod android;
 mod calls;
 mod client;
 mod config;
+mod connector;
 mod dispatch;
 mod driver;
 mod error;
@@ -89,6 +90,7 @@ pub use config::{
     Credentials, CustomProxy, EventDelivery, Protocol, ProxyAuth, ProxyConfig, ProxyTarget,
     TlsConfig, TransportEndpoint, TransportKind,
 };
+pub use connector::ConnectRequest;
 pub use error::{
     ArcError, BoxError, ClientError, ClientErrorKind, Error, ServerError, SubscriptionError,
     SubscriptionErrorKind, TokenError,
