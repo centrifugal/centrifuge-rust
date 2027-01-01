@@ -192,37 +192,34 @@ pub fn encode_emulation_request(
     }
 }
 
-/// Decodes a complete frame (a WebSocket message) into its replies.
+/// Decodes a complete frame (a WebSocket message) and appends its replies to
+/// `out`.
 ///
 /// # Errors
 ///
 /// [`DecodeError`] on anything that isn't a sequence of valid replies. Replies
-/// before the bad one are discarded too: a frame is accepted whole or not at
-/// all (docs/spec.md §5.3).
+/// before the bad one are still in `out`: they are dispatched first
+/// (docs/spec.md §5.3).
 pub fn decode_frame(
     protocol: Protocol,
     frame: Bytes,
     max_message_size: usize,
-) -> Result<Vec<proto::Reply>, DecodeError> {
+    out: &mut Vec<proto::Reply>,
+) -> Result<(), DecodeError> {
     if frame.len() > max_message_size {
         return Err(DecodeError::TooLarge {
             size: frame.len(),
             max: max_message_size,
         });
     }
-    let mut out = Vec::new();
     match protocol {
         Protocol::Protobuf => {
             let mut buf = frame;
             while buf.has_remaining() {
                 let len = prost::decode_length_delimiter(&mut buf)
                     .map_err(|e| DecodeError::Protobuf(e.to_string()))?;
-                if len > max_message_size {
-                    return Err(DecodeError::TooLarge {
-                        size: len,
-                        max: max_message_size,
-                    });
-                }
+                // The frame is whole and within the limit, so this isn't a
+                // message that is too large: an HTML page reads as a huge length.
                 if len > buf.remaining() {
                     return Err(DecodeError::Truncated);
                 }
@@ -243,7 +240,7 @@ pub fn decode_frame(
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(feature = "json")]

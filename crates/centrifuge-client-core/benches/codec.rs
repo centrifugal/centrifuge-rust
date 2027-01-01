@@ -62,10 +62,18 @@ fn decode(c: &mut Criterion) {
         let js = Bytes::from(json_frame(n));
         g.throughput(Throughput::Elements(n));
         g.bench_with_input(BenchmarkId::new("protobuf", n), &pb, |b, f| {
-            b.iter(|| codec::decode_frame(Protocol::Protobuf, f.clone(), MAX).expect("decodes"));
+            b.iter(|| {
+                let mut out = Vec::new();
+                codec::decode_frame(Protocol::Protobuf, f.clone(), MAX, &mut out).expect("decodes");
+                out
+            });
         });
         g.bench_with_input(BenchmarkId::new("json", n), &js, |b, f| {
-            b.iter(|| codec::decode_frame(Protocol::Json, f.clone(), MAX).expect("decodes"));
+            b.iter(|| {
+                let mut out = Vec::new();
+                codec::decode_frame(Protocol::Json, f.clone(), MAX, &mut out).expect("decodes");
+                out
+            });
         });
     }
     g.finish();

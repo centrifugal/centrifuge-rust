@@ -612,12 +612,12 @@ pub enum ProxyTarget { Direct, Http { .. }, Socks5 { .. } }  // ProxyTarget::htt
 ### 5.3 Framing
 
 - **JSON:** one frame carries one or more messages separated by `\n`. When decoding, split on `\n`, skip empty lines, decode each line. When encoding a batch, join with `\n` and add no trailing newline.
-- **Protobuf:** each message is prefixed with its length as a varint, and messages are concatenated. A length above `max_message_size` follows the size-limit rule below (pattern 72), and a truncated frame is undecodable data (§5.3, before/after the first message). WebSocket frames are complete, so no cross-frame buffering is needed.
-- A frame that fails to decode ends the transport, and **no message after it in the same frame is dispatched** (patterns 73, 81). What happens next depends on whether the connection was proven:
+- **Protobuf:** each message is prefixed with its length as a varint, and messages are concatenated. A length beyond the end of the frame is undecodable data, however large (an HTML page reads as a huge length) (§5.3, before/after the first message). WebSocket frames are complete, so no cross-frame buffering is needed.
+- A frame that fails to decode ends the transport, and **no message after it in the same frame is dispatched** (patterns 73, 81); those before it are, first. What happens next depends on whether the connection was proven:
   - **Before the first decoded message** (no connect reply yet), it's a **transport failure**: reconnect with backoff, counted as an unproven transport for fallback (§5.8). A captive portal, a misrouted proxy or a TLS-inspecting box answering with HTML must never stop a desktop app for good (centrifuge-dart #160; centrifuge-js treats a stream decode error as a transport close).
   - **After it**, the client reconnects too: `error`, then `connecting(1, "bad data")`. It's still almost always something in the way, and with recovery the reconnect brings the lost message. A faulty server can send such data after every connect, so these connections are counted, and the backoff starts from at least that count (§6.3).
 - A JSON line longer than `max_message_size` without a `\n` is a decode error, so a body without newlines can't buffer without limit (pattern 72).
-- **Size limits:** tungstenite's `max_message_size` and `max_frame_size` are both set from `max_message_size`. An incoming message, or a length prefix or JSON line, over it:
+- **Size limits:** tungstenite's `max_message_size` and `max_frame_size` are both set from `max_message_size`. An incoming message over it, or over HTTP streaming a length prefix or JSON line:
   - **before the first decoded message** is undecodable data, i.e. a transport failure. An HTML page read as a varint gives a huge "length" (pattern 72).
   - **after it** is `disconnected(3, "message size limit")` with an `error` event, the same as a server close 1009. It must never be a silent reconnect loop (centrifuge-swift F14, centrifuge-python F4).
 
