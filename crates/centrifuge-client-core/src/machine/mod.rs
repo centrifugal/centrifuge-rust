@@ -706,11 +706,14 @@ enum Commit {
         session: u64,
         offset: u64,
         epoch: Option<String>,
+        /// Not one of those in the reply.
+        live: bool,
     },
     Server {
         channel: String,
         offset: u64,
         epoch: Option<String>,
+        live: bool,
     },
 }
 
@@ -1219,6 +1222,7 @@ impl Core {
                         session,
                         offset: publication.offset,
                         epoch,
+                        live: false,
                     });
                 }
                 out.event(Event::Publication {
@@ -1255,6 +1259,7 @@ impl Core {
                         channel: channel.clone(),
                         offset: publication.offset,
                         epoch,
+                        live: false,
                     });
                 }
                 let data = publication.data.clone();
@@ -1292,10 +1297,11 @@ impl Core {
                     session,
                     offset,
                     epoch,
+                    live,
                 } => {
                     if let Some(s) = self.subs.get_mut(&sub) {
                         if s.session == session {
-                            s.commit(offset, epoch);
+                            s.commit(offset, epoch, live);
                             self.stats.publications_delivered += 1;
                         }
                     }
@@ -1304,9 +1310,10 @@ impl Core {
                     channel,
                     offset,
                     epoch,
+                    live,
                 } => {
                     if let Some(ss) = self.server_subs.get_mut(&channel) {
-                        ss.commit(offset, epoch);
+                        ss.commit(offset, epoch, live);
                         self.stats.publications_delivered += 1;
                     }
                 }

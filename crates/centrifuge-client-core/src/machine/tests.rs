@@ -627,7 +627,11 @@ fn server_side_live_publication_dedupe() {
             _ => None,
         })
         .collect();
-    assert_eq!(offsets, [6], "5 was the reply's position, 6 arrives once");
+    assert_eq!(
+        offsets,
+        [5, 6],
+        "6 arrives once; the reply's position, 5, doesn't count"
+    );
 }
 
 #[test]
@@ -1003,8 +1007,8 @@ fn live_publication_dedupe_and_other_stream_publications() {
     }
     assert_eq!(
         names(&h.take_events()),
-        ["pub(1,6)"],
-        "duplicates of delivered offsets are dropped"
+        ["pub(1,5)", "pub(1,6)"],
+        "duplicates of delivered offsets are dropped; the reply's position, 5, doesn't count"
     );
     let mut other = publication(100, b"{}");
     other.channel = "news:other".into();
@@ -2093,4 +2097,75 @@ fn server_sub_epoch_taken_from_first_publication() {
             );
         }
     }
+}
+
+// ───────────────────────────── recovery in cache mode ─────────────────────────────
+
+/// In cache mode the server answers a recovery with the offset asked for and
+/// the latest publication, also when its stream started again meanwhile: the
+/// new stream's offsets are lower than the position of the reply.
+fn cache_recovery_reply() -> proto::SubscribeResult {
+    proto::SubscribeResult {
+        recoverable: true,
+        was_recovering: true,
+        recovered: true,
+        epoch: "e2".into(),
+        offset: 100,
+        publications: vec![publication(5, b"{}")],
+        ..Default::default()
+    }
+}
+
+fn news_push(offset: u64) -> proto::Push {
+    proto::Push {
+        channel: "news".into(),
+        r#pub: Some(publication(offset, b"{}")),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn publications_below_the_reply_position_are_delivered() {
+    let mut h = H::json();
+    let mut cfg = SubConfig::new("news");
+    cfg.recoverable = true;
+    cfg.since = Some(StreamPosition::new(100, "e1"));
+    h.new_sub(1, cfg);
+    h.op(Op::Subscribe(1));
+    let t = h.connect();
+    let id = subscribe_cmd(&h.take_commands()).id;
+    h.reply(t, subscribe_ok(id, cache_recovery_reply()));
+    // 5 and the second 6 were delivered already.
+    for offset in [5, 6, 6, 7] {
+        h.push(t, news_push(offset));
+    }
+    let events = names(&h.take_events());
+    assert_eq!(
+        events[events.len() - 4..],
+        ["subscribed(1)", "pub(1,5)", "pub(1,6)", "pub(1,7)"]
+    );
+    assert_eq!(h.core.subs[&1].offset, 7, "the next recovery starts there");
+}
+
+#[test]
+fn server_sub_publications_below_the_reply_position_are_delivered() {
+    let mut h = H::json();
+    let t = h.connect_with(proto::ConnectResult {
+        subs: [("news".to_owned(), cache_recovery_reply())].into(),
+        ..Default::default()
+    });
+    for offset in [5, 6, 6, 7] {
+        h.push(t, news_push(offset));
+    }
+    let events = names(&h.take_events());
+    assert_eq!(
+        events[events.len() - 4..],
+        [
+            "server_subscribed(news)",
+            "server_pub(news,5)",
+            "server_pub(news,6)",
+            "server_pub(news,7)"
+        ]
+    );
+    assert_eq!(h.core.server_subs["news"].offset, 7);
 }

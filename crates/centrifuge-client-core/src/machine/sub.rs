@@ -66,6 +66,8 @@ pub(super) struct Sub {
     /// Recover from the stored position on subscribe.
     pub(super) recover: bool,
     pub(super) offset: u64,
+    /// Offset of the last publication delivered since `subscribed`, 0 for none.
+    pub(super) delivered: u64,
     pub(super) epoch: String,
     pub(super) prev_data: Option<Bytes>,
     pub(super) delta_negotiated: bool,
@@ -92,6 +94,7 @@ impl Sub {
             inflight: None,
             recover,
             offset,
+            delivered: 0,
             epoch,
             prev_data: None,
             delta_negotiated: false,
@@ -100,11 +103,14 @@ impl Sub {
         }
     }
 
-    /// Moves the position forward to a delivered publication (§7.4).
-    pub(super) fn commit(&mut self, offset: u64, epoch: Option<String>) {
-        if offset > self.offset {
+    /// Moves the position to a delivered publication (§7.4).
+    pub(super) fn commit(&mut self, offset: u64, epoch: Option<String>, live: bool) {
+        // In cache mode the reply's offset can be higher than those of the
+        // stream, so a live publication may move the position back.
+        if live || offset > self.offset {
             self.offset = offset;
         }
+        self.delivered = offset;
         // The server sends the epoch only with the first publication of a
         // stream. A reply for a channel with no stream yet carries an epoch that
         // is not the stream's one (empty or a placeholder value), so the epoch of
@@ -755,6 +761,7 @@ impl Core {
         } else {
             s.recover = false;
         }
+        s.delivered = 0;
         if res.id > 0 {
             s.push_id = res.id;
         }
@@ -1105,7 +1112,7 @@ impl Core {
         if own_stream
             && s.recover
             && p.offset > 0
-            && p.offset <= s.offset
+            && p.offset <= s.delivered
             && (p.epoch.is_empty() || p.epoch == s.epoch)
         {
             return;
@@ -1126,6 +1133,7 @@ impl Core {
                 session,
                 offset: p.offset,
                 epoch,
+                live: true,
             });
         }
         out.event(Event::Publication {

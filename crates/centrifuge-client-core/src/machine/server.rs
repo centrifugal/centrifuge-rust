@@ -9,6 +9,8 @@ use crate::types::{ClientInfo, Publication, StreamPosition};
 #[derive(Debug, Clone, Default)]
 pub(super) struct ServerSub {
     pub(super) offset: u64,
+    /// Offset of the last publication delivered since `subscribed`, 0 for none.
+    pub(super) delivered: u64,
     pub(super) epoch: String,
     pub(super) recoverable: bool,
 }
@@ -18,11 +20,12 @@ impl ServerSub {
         self.recoverable
     }
 
-    pub(super) fn commit(&mut self, offset: u64, epoch: Option<String>) {
-        if offset > self.offset {
+    /// As for client-side subscriptions (§7.4).
+    pub(super) fn commit(&mut self, offset: u64, epoch: Option<String>, live: bool) {
+        if live || offset > self.offset {
             self.offset = offset;
         }
-        // As for client-side subscriptions (§7.4).
+        self.delivered = offset;
         if let Some(e) = epoch {
             self.epoch = e;
         }
@@ -87,6 +90,7 @@ impl Core {
             entry.epoch.clone_from(&res.epoch);
         }
         entry.offset = res.offset;
+        entry.delivered = 0;
         entry.recoverable = res.recoverable;
         out.event(Event::ServerSubscribed {
             channel: channel.to_owned(),
@@ -117,6 +121,7 @@ impl Core {
                 channel.clone(),
                 ServerSub {
                     offset: s.offset,
+                    delivered: 0,
                     epoch: s.epoch.clone(),
                     recoverable: s.recoverable,
                 },
@@ -143,13 +148,13 @@ impl Core {
         } else if let Some(p) = push.r#pub {
             let own_stream = p.channel.is_empty() || p.channel == channel;
             // Defensive dedupe, as for client-side subscriptions (§7.4): a live
-            // publication at or below the committed offset of the same epoch
-            // was delivered already.
+            // publication at or below the last delivered offset of the same
+            // epoch was delivered already.
             let duplicate = self.server_subs.get(&channel).is_some_and(|s| {
                 s.has_position()
                     && own_stream
                     && p.offset > 0
-                    && p.offset <= s.offset
+                    && p.offset <= s.delivered
                     && (p.epoch.is_empty() || p.epoch == s.epoch)
             });
             if duplicate {
@@ -161,6 +166,7 @@ impl Core {
                     channel: channel.clone(),
                     offset: p.offset,
                     epoch,
+                    live: true,
                 });
             }
             let data = p.data.clone();
