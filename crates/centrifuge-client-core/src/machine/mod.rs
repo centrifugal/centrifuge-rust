@@ -1064,7 +1064,10 @@ impl Core {
                 self.ready.insert(k);
             }
             TimerKey::SubRefresh(k) => self.on_sub_refresh_timer(k, out),
-            TimerKey::BackoffReset => self.conn.reconnect_attempts = 0,
+            TimerKey::BackoffReset => {
+                self.conn.reconnect_attempts = 0;
+                self.conn.bad_data_attempts = 0;
+            }
         }
     }
 

@@ -615,7 +615,7 @@ pub enum ProxyTarget { Direct, Http { .. }, Socks5 { .. } }  // ProxyTarget::htt
 - **Protobuf:** each message is prefixed with its length as a varint, and messages are concatenated. A length above `max_message_size` follows the size-limit rule below (pattern 72), and a truncated frame is undecodable data (§5.3, before/after the first message). WebSocket frames are complete, so no cross-frame buffering is needed.
 - A frame that fails to decode ends the transport, and **no message after it in the same frame is dispatched** (patterns 73, 81). What happens next depends on whether the connection was proven:
   - **Before the first decoded message** (no connect reply yet), it's a **transport failure**: reconnect with backoff, counted as an unproven transport for fallback (§5.8). A captive portal, a misrouted proxy or a TLS-inspecting box answering with HTML must never stop a desktop app for good (centrifuge-dart #160; centrifuge-js treats a stream decode error as a transport close).
-  - **After it**, the server is known to speak the protocol, so undecodable data is `disconnected(2, "bad protocol")` with no reconnect (`centrifuge-go`).
+  - **After it**, the client reconnects too: `error`, then `connecting(1, "bad data")`. It's still almost always something in the way, and with recovery the reconnect brings the lost message. A faulty server can send such data after every connect, so these connections are counted, and the backoff starts from at least that count (§6.3).
 - A JSON line longer than `max_message_size` without a `\n` is a decode error, so a body without newlines can't buffer without limit (pattern 72).
 - **Size limits:** tungstenite's `max_message_size` and `max_frame_size` are both set from `max_message_size`. An incoming message, or a length prefix or JSON line, over it:
   - **before the first decoded message** is undecodable data, i.e. a transport failure. An HTML page read as a varint gives a huge "length" (pattern 72).
@@ -715,7 +715,7 @@ The rules match centrifuge-js and centrifuge-csharp, so the behaviour is the sam
 | connecting | 109 with a static token and no `get_token` | disconnected | `error(Configuration)`, `disconnected(1, "unauthorized")` (§6.6) |
 | connecting | terminal failure (non-temporary server error, terminal disconnect code, `TokenError::Unauthorized`) | disconnected | `disconnected(code, reason)` |
 | connected | transport closed / reconnect advice / no ping / subscribe timeout / unsubscribe error | connecting | `connecting(code, reason)` |
-| connected | terminal advice / refresh unauthorized / bad protocol | disconnected | `disconnected(code, reason)` |
+| connected | terminal advice / refresh unauthorized / bad protocol (§6.5) | disconnected | `disconnected(code, reason)` |
 | connecting, connected | `disconnect()` | disconnected | `disconnected(0, "disconnect called")` |
 | disconnected | `disconnect()` | disconnected | none: it only fails calls waiting for a connect (§9.3) |
 | any | `close()` | closed | `unsubscribed(2)` for each subscription, then `disconnected(0, ...)` if it wasn't disconnected |
@@ -753,7 +753,7 @@ Steps, each checked against the current **connect attempt id** (§9.2) when its 
 
 ### 6.3 Reconnect backoff
 
-`delay(attempt) = min(max, min * 2^attempt)`, with jitter: a uniformly random duration in `[min, delay(attempt)]`, never below `min_reconnect_delay`. `attempt` is reset on the first server ping or reply to any command (a subscribe reply counts) after the connect reply. With pings disabled and no commands sent, it resets once the connection has stayed open for `max_reconnect_delay` (§6.2 step 6). This is not the same as a transport being "proven" for fallback (§5.8). Subscription resubscribe uses the same function, with its own counters and limits, reset after a successful subscribe. The zero-delay first fallback round (§5.8) neither uses nor advances `attempt`.
+`delay(attempt) = min(max, min * 2^attempt)`, with jitter: a uniformly random duration in `[min, delay(attempt)]`, never below `min_reconnect_delay`. `attempt` is reset on the first server ping or reply to any command (a subscribe reply counts) after the connect reply. With pings disabled and no commands sent, it resets once the connection has stayed open for `max_reconnect_delay` (§6.2 step 6). This is not the same as a transport being "proven" for fallback (§5.8). Subscription resubscribe uses the same function, with its own counters and limits, reset after a successful subscribe. A connection that ended with undecodable data (§5.3) starts the backoff from the number of connections in a row that ended so; the count starts again when a connection ends for another reason or lasts longer than `max_reconnect_delay`. The zero-delay first fallback round (§5.8) neither uses nor advances `attempt`.
 
 ### 6.4 Ping/pong
 

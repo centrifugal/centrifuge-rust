@@ -20,8 +20,7 @@ pub mod disconnected {
     pub const DISCONNECT_CALLED: u32 = 0;
     /// The token getter refused, or no token could be obtained.
     pub const UNAUTHORIZED: u32 = 1;
-    /// Undecodable data, a broken delta chain, a malformed reply, or a handler
-    /// panic. The reason names which.
+    /// A broken delta chain, a malformed reply, or a handler panic. The reason names which.
     pub const BAD_PROTOCOL: u32 = 2;
     /// An incoming message exceeded `max_message_size`.
     pub const MESSAGE_SIZE_LIMIT: u32 = 3;

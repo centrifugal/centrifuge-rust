@@ -173,6 +173,13 @@ impl H {
         })
     }
 
+    /// Waits for the next attempt to connect, and connects.
+    fn reopen(&mut self) -> TransportId {
+        let at = self.deadline(TimerKey::Reconnect);
+        self.advance(at - self.now);
+        self.connect()
+    }
+
     fn new_sub(&mut self, key: SubKey, cfg: SubConfig) {
         self.op(Op::NewSubscription {
             key,
@@ -742,14 +749,60 @@ fn undecodable_data_before_first_message_is_a_transport_failure() {
         State::Connecting,
         "a captive portal never stops the client (centrifuge-dart #160)"
     );
-    // After the connection is proven it's terminal.
-    let mut h = H::json();
-    let t = h.connect();
+}
+
+fn bad_data(h: &mut H, transport: TransportId) {
     h.step(Input::Closed {
-        transport: t,
+        transport,
         reason: CloseReason::Undecodable(crate::codec::DecodeError::Json("junk".into())),
     });
-    assert_eq!(h.core.state(), State::Disconnected);
+}
+
+/// Data that can't be decoded may stand in place of a message: the app is told
+/// and the client reconnects, as before the first message.
+#[test]
+fn undecodable_data_on_a_connection_reconnects() {
+    let mut h = H::json();
+    let t = h.connect();
+    h.take_events();
+    bad_data(&mut h, t);
+    assert_eq!(
+        names(&h.take_events()),
+        ["error(Protocol)", "connecting(1)"]
+    );
+    let opens = h.opens.len();
+    h.advance(Duration::from_secs(1));
+    assert_eq!(h.opens.len(), opens + 1);
+}
+
+/// A faulty server may send such data after every connect and ping, each of
+/// which alone starts the backoff again.
+#[test]
+fn backoff_grows_while_connections_end_with_undecodable_data() {
+    let mut h = H::json();
+    let mut t = h.connect();
+    for n in 1..=5 {
+        h.reply(t, proto::Reply::default());
+        bad_data(&mut h, t);
+        assert_eq!(h.core.conn.reconnect_attempts, n);
+        t = h.reopen();
+    }
+    // A connection that lasted starts it again.
+    h.reply(t, proto::Reply::default());
+    h.advance(h.core.cfg.max_reconnect_delay);
+    bad_data(&mut h, t);
+    assert_eq!(h.core.conn.reconnect_attempts, 1);
+    // And so does one that ended for another reason.
+    t = h.reopen();
+    h.reply(t, proto::Reply::default());
+    h.step(Input::Closed {
+        transport: t,
+        reason: CloseReason::Eof,
+    });
+    t = h.reopen();
+    h.reply(t, proto::Reply::default());
+    bad_data(&mut h, t);
+    assert_eq!(h.core.conn.reconnect_attempts, 1);
 }
 
 #[test]
