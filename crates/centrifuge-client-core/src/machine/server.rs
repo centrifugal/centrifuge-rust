@@ -21,10 +21,8 @@ impl ServerSub {
     }
 
     /// As for client-side subscriptions (§7.4).
-    pub(super) fn commit(&mut self, offset: u64, epoch: Option<String>, live: bool) {
-        if live || offset > self.offset {
-            self.offset = offset;
-        }
+    pub(super) fn commit(&mut self, offset: u64, epoch: Option<String>) {
+        self.offset = offset;
         self.delivered = offset;
         if let Some(e) = epoch {
             self.epoch = e;
@@ -83,12 +81,7 @@ impl Core {
         out: &mut Outputs,
     ) {
         let entry = self.server_subs.entry(channel.to_owned()).or_default();
-        if !res.epoch.is_empty()
-            || entry.epoch.is_empty()
-            || entry.epoch == super::sub::INVALIDATED_EPOCH
-        {
-            entry.epoch.clone_from(&res.epoch);
-        }
+        entry.epoch.clone_from(&res.epoch);
         entry.offset = res.offset;
         entry.delivered = 0;
         entry.recoverable = res.recoverable;
@@ -166,7 +159,6 @@ impl Core {
                     channel: channel.clone(),
                     offset: p.offset,
                     epoch,
-                    live: true,
                 });
             }
             let data = p.data.clone();

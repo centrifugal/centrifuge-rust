@@ -2136,6 +2136,7 @@ fn publications_below_the_reply_position_are_delivered() {
     let id = subscribe_cmd(&h.take_commands()).id;
     h.reply(t, subscribe_ok(id, cache_recovery_reply()));
     // 5 and the second 6 were delivered already.
+    assert_eq!(h.core.subs[&1].offset, 5, "where it is delivered up to");
     for offset in [5, 6, 6, 7] {
         h.push(t, news_push(offset));
     }
@@ -2154,6 +2155,7 @@ fn server_sub_publications_below_the_reply_position_are_delivered() {
         subs: [("news".to_owned(), cache_recovery_reply())].into(),
         ..Default::default()
     });
+    assert_eq!(h.core.server_subs["news"].offset, 5);
     for offset in [5, 6, 6, 7] {
         h.push(t, news_push(offset));
     }
@@ -2168,4 +2170,76 @@ fn server_sub_publications_below_the_reply_position_are_delivered() {
         ]
     );
     assert_eq!(h.core.server_subs["news"].offset, 7);
+}
+
+/// The server has no stream: the old epoch would make the next recovery fail.
+#[test]
+fn reply_without_an_epoch_replaces_the_stored_one() {
+    let lost = proto::SubscribeResult {
+        recoverable: true,
+        was_recovering: true,
+        ..Default::default()
+    };
+    let mut h = H::json();
+    let mut cfg = SubConfig::new("news");
+    cfg.recoverable = true;
+    cfg.since = Some(StreamPosition::new(3, "e1"));
+    h.new_sub(1, cfg);
+    h.op(Op::Subscribe(1));
+    let server_side = proto::SubscribeResult {
+        epoch: "e1".into(),
+        offset: 3,
+        ..lost.clone()
+    };
+    let t = h.connect_with(proto::ConnectResult {
+        subs: [("server".to_owned(), server_side)].into(),
+        ..Default::default()
+    });
+    let id = subscribe_cmd(&h.take_commands()).id;
+    h.reply(t, subscribe_ok(id, lost.clone()));
+    let s = &h.core.subs[&1];
+    assert_eq!((s.offset, s.epoch.as_str()), (0, ""));
+
+    let (t, connect) = reconnect(&mut h, t);
+    h.reply(
+        t,
+        proto::Reply {
+            id: connect.id,
+            connect: Some(proto::ConnectResult {
+                subs: [("server".to_owned(), lost)].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let s = &h.core.server_subs["server"];
+    assert_eq!((s.offset, s.epoch.as_str()), (0, ""));
+}
+
+#[test]
+fn server_sub_reply_publication_of_another_stream_keeps_the_position() {
+    let mut other = publication(100, b"{}");
+    other.channel = "news:other".into();
+    other.epoch = "x".into();
+    let mut h = H::json();
+    h.connect_with(proto::ConnectResult {
+        subs: [(
+            "news".to_owned(),
+            proto::SubscribeResult {
+                recoverable: true,
+                epoch: "e1".into(),
+                offset: 5,
+                publications: vec![other],
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        names(&h.take_events()).last().unwrap(),
+        "server_pub(news,100)"
+    );
+    let s = &h.core.server_subs["news"];
+    assert_eq!((s.offset, s.epoch.as_str()), (5, "e1"));
 }

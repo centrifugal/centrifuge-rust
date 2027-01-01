@@ -104,12 +104,10 @@ impl Sub {
     }
 
     /// Moves the position to a delivered publication (§7.4).
-    pub(super) fn commit(&mut self, offset: u64, epoch: Option<String>, live: bool) {
-        // In cache mode the reply's offset can be higher than those of the
-        // stream, so a live publication may move the position back.
-        if live || offset > self.offset {
-            self.offset = offset;
-        }
+    pub(super) fn commit(&mut self, offset: u64, epoch: Option<String>) {
+        // Also backward: in cache mode the reply's offset can be higher than
+        // those of the stream.
+        self.offset = offset;
         self.delivered = offset;
         // The server sends the epoch only with the first publication of a
         // stream. A reply for a channel with no stream yet carries an epoch that
@@ -754,9 +752,7 @@ impl Core {
         // once (after a recovery it's the offset recovered from).
         if res.recoverable {
             s.recover = true;
-            if !res.epoch.is_empty() || s.epoch.is_empty() || s.epoch == INVALIDATED_EPOCH {
-                s.epoch.clone_from(&res.epoch);
-            }
+            s.epoch.clone_from(&res.epoch);
             s.offset = res.offset;
         } else {
             s.recover = false;
@@ -1133,7 +1129,6 @@ impl Core {
                 session,
                 offset: p.offset,
                 epoch,
-                live: true,
             });
         }
         out.event(Event::Publication {
