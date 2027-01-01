@@ -540,6 +540,30 @@ async fn handler_panic() {
     client.close().await;
 }
 
+/// A panic in the error handler isn't reported to that handler again, which
+/// would never end; the client stops and can be closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn error_handler_panic() {
+    let srv = server().await;
+    let (r, mut ev) = recorder();
+    let (r1, r2) = (r.clone(), r.clone());
+    let client = builder(&srv, TransportKind::WebSocket, Protocol::Json)
+        .on_connected(|_, _| panic!("boom"))
+        .on_error(move |_, e| {
+            r1.push(format!("error {:?}", e.error.kind));
+            panic!("boom again");
+        })
+        .on_disconnected(move |_, e| r2.push(format!("disconnected {}", e.code)))
+        .build()
+        .unwrap();
+    client.connect().unwrap();
+    assert_eq!(ev.wait("error").await, "error HandlerPanicked");
+    assert_eq!(ev.wait("").await, "disconnected 2");
+    tokio::time::timeout(Duration::from_secs(5), client.close())
+        .await
+        .expect("close() returns");
+}
+
 /// Dropping every handle stops the client and closes the connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_closes() {
