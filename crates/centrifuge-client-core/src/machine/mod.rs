@@ -565,7 +565,7 @@ pub enum Input {
     Delivered {
         /// `false` when a handler panicked.
         ok: bool,
-        /// The panic message, if any.
+        /// The panic message, unless it was the `error` handler.
         panic: Option<String>,
     },
     /// The wall clock jumped ahead of the monotonic one by `slept` (system
@@ -1272,11 +1272,13 @@ impl Core {
         if !ok {
             // A panicking handler: nothing of the batch counts as delivered, and
             // the client stops loudly (docs/spec.md §9.4).
-            out.event(Event::Error {
-                kind: ClientErrorKind::HandlerPanicked,
-                message: panic.unwrap_or_else(|| "event handler panicked".into()),
-                source: None,
-            });
+            if let Some(message) = panic {
+                out.event(Event::Error {
+                    kind: ClientErrorKind::HandlerPanicked,
+                    message,
+                    source: None,
+                });
+            }
             self.terminate(
                 crate::codes::disconnected::BAD_PROTOCOL,
                 "handler panicked",

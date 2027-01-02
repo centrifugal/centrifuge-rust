@@ -131,6 +131,8 @@ impl<T> StreamSlot<T> {
 #[derive(Debug, Default)]
 pub(crate) struct BatchResult {
     pub(crate) panic: Option<String>,
+    /// The `error` handler panicked: that is never reported to it again.
+    pub(crate) error_handler_panicked: bool,
 }
 
 fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
@@ -269,7 +271,9 @@ impl Delivery {
                     tracing::debug!(target: "centrifuge", client = id, error = %e.error, "client error");
                     // A panic in the error handler stops the client like any other
                     // handler panic, but is never re-emitted as another error.
-                    run_slot!(&self.shared.handlers, error, &client, e.clone(), res, id);
+                    let mut own = BatchResult::default();
+                    run_slot!(&self.shared.handlers, error, &client, e.clone(), own, id);
+                    res.error_handler_panicked |= own.panic.is_some();
                     self.client_stream(ClientEvent::Error(e), waits, blocking);
                 }
                 Event::Message { data } => {
@@ -716,6 +720,7 @@ impl Dispatcher {
                 }
                 Self::Inline(d) => run_inline(d, ev),
             };
+            res.error_handler_panicked |= r.error_handler_panicked;
             if res.panic.is_none() {
                 res.panic = r.panic;
             }

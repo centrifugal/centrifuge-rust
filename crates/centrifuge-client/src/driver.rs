@@ -369,7 +369,7 @@ impl Driver {
             self.sweep(&fail);
             out = self.core.step(
                 Input::Delivered {
-                    ok: res.panic.is_none(),
+                    ok: res.panic.is_none() && !res.error_handler_panicked,
                     panic: res.panic,
                 },
                 Self::now(),
