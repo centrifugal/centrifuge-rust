@@ -926,47 +926,6 @@ fn panicking_handler_does_not_commit_and_stops_the_client() {
     );
 }
 
-#[test]
-fn other_stream_publications_keep_the_position() {
-    let mut h = H::json();
-    let mut cfg = SubConfig::new("news");
-    cfg.recoverable = true;
-    h.new_sub(1, cfg);
-    h.op(Op::Subscribe(1));
-    let t = h.connect();
-    let id = subscribe_cmd(&h.take_commands()).id;
-    h.reply(
-        t,
-        subscribe_ok(
-            id,
-            proto::SubscribeResult {
-                recoverable: true,
-                epoch: "e".into(),
-                offset: 5,
-                ..Default::default()
-            },
-        ),
-    );
-    h.take_events();
-    h.push(t, news_push(6));
-    assert_eq!(names(&h.take_events()), ["pub(1,6)"]);
-    let mut other = publication(100, b"{}");
-    other.channel = "news:other".into();
-    h.push(
-        t,
-        proto::Push {
-            channel: "news".into(),
-            r#pub: Some(other),
-            ..Default::default()
-        },
-    );
-    assert_eq!(names(&h.take_events()), ["pub(1,100)"]);
-    assert_eq!(
-        h.core.subs[&1].offset, 6,
-        "another stream's offset never moves the position"
-    );
-}
-
 /// Over WebSocket the server handles commands in order: the unsubscribe goes
 /// at once, and so does the next subscribe (TLA+ `Ordered`).
 #[test]
@@ -2153,32 +2112,4 @@ fn reply_without_an_epoch_replaces_the_stored_one() {
     );
     let s = &h.core.server_subs["server"];
     assert_eq!((s.offset, s.epoch.as_str()), (0, ""));
-}
-
-#[test]
-fn server_sub_reply_publication_of_another_stream_keeps_the_position() {
-    let mut other = publication(100, b"{}");
-    other.channel = "news:other".into();
-    other.epoch = "x".into();
-    let mut h = H::json();
-    h.connect_with(proto::ConnectResult {
-        subs: [(
-            "news".to_owned(),
-            proto::SubscribeResult {
-                recoverable: true,
-                epoch: "e1".into(),
-                offset: 5,
-                publications: vec![other],
-                ..Default::default()
-            },
-        )]
-        .into(),
-        ..Default::default()
-    });
-    assert_eq!(
-        names(&h.take_events()).last().unwrap(),
-        "server_pub(news,100)"
-    );
-    let s = &h.core.server_subs["news"];
-    assert_eq!((s.offset, s.epoch.as_str()), (5, "e1"));
 }

@@ -134,8 +134,7 @@ impl Core {
             self.server_subs.remove(&channel);
             out.event(Event::ServerUnsubscribed { channel });
         } else if let Some(p) = push.r#pub {
-            let own_stream = p.channel.is_empty() || p.channel == channel;
-            if p.offset > 0 && own_stream {
+            if p.offset > 0 {
                 let epoch = (!p.epoch.is_empty()).then(|| p.epoch.clone());
                 self.commits.push(super::Commit::Server {
                     channel: channel.clone(),

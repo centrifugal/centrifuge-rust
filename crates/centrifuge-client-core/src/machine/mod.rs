@@ -1210,9 +1210,7 @@ impl Core {
                 if s.state != SubState::Subscribed || s.session != session {
                     return false;
                 }
-                let channel_is_other =
-                    !publication.channel.is_empty() && publication.channel != s.cfg.channel;
-                if publication.offset > 0 && !channel_is_other {
+                if publication.offset > 0 {
                     let epoch = (!publication.epoch.is_empty()).then(|| publication.epoch.clone());
                     self.commits.push(Commit::Sub {
                         sub,
@@ -1249,8 +1247,7 @@ impl Core {
                 {
                     return false;
                 }
-                let own_stream = publication.channel.is_empty() || publication.channel == channel;
-                if publication.offset > 0 && own_stream {
+                if publication.offset > 0 {
                     let epoch = (!publication.epoch.is_empty()).then(|| publication.epoch.clone());
                     self.commits.push(Commit::Server {
                         channel: channel.clone(),

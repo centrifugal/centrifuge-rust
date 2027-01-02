@@ -1098,7 +1098,6 @@ impl Core {
         let Some(s) = self.subs.get_mut(&key) else {
             return;
         };
-        let own_stream = p.channel.is_empty() || p.channel == s.cfg.channel;
         let data = match resolve_data(s, protocol, max, &p) {
             Ok(d) => d,
             Err(e) => {
@@ -1108,7 +1107,7 @@ impl Core {
             }
         };
         let session = s.session;
-        if own_stream && p.offset > 0 {
+        if p.offset > 0 {
             let epoch = (!p.epoch.is_empty()).then(|| p.epoch.clone());
             self.commits.push(Commit::Sub {
                 sub: key,

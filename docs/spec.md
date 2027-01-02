@@ -896,8 +896,7 @@ Steps:
 
 They apply to client-side and server-side subscriptions alike (patterns 77, 78):
 
-- On a publication: advance `offset` only when `pub.offset > 0`. Take the wire `Publication.epoch` (proto field 14, read by the core and not part of the public `Publication`) whenever `pub.offset > 0`, `pub.epoch` isn't empty, and `pub.channel` is empty or the subscription's channel, whatever epoch is stored. The server sets it only on the first publication of a stream, and a reply for a channel with no stream yet carries an epoch that isn't the stream's (empty, or a placeholder value). The epoch stays opaque to the core: no value is special-cased. The server never delivers a publication whose epoch differs from a real epoch the connection already knows, so this can't hide a stream reset.
-- **Publications of another stream** move nothing: a publication whose `pub.channel` is set and differs from the subscription's channel (a wildcard-style delivery) never moves the position (centrifuge-go "wildcard offset follows concrete channel").
+- On a publication: advance `offset` only when `pub.offset > 0`. Take the wire `Publication.epoch` (proto field 14, read by the core and not part of the public `Publication`) whenever `pub.offset > 0` and `pub.epoch` isn't empty, whatever epoch is stored. The server sets it only on the first publication of a stream, and a reply for a channel with no stream yet carries an epoch that isn't the stream's (empty, or a placeholder value). The epoch stays opaque to the core: no value is special-cased. The server never delivers a publication whose epoch differs from a real epoch the connection already knows, so this can't hide a stream reset.
 - On a subscribe/connect reply:
   - **Only a recoverable reply sets a position.** If `reply.recoverable` is false, the stored position is dropped and the recover flag cleared. Otherwise a `since` or `get_state` subscription to a channel without recovery would ask to recover, and report `recovered = false`, on every resubscribe (centrifuge-js #436, centrifuge-csharp A9).
   - **Take the reply's epoch as it is, also an empty one.** The server has no stream then; the epoch comes with the first publication. Keeping the old one would make the next recovery fail although nothing was lost.
@@ -1356,7 +1355,7 @@ A seeded random-operations runner against the fake server: random `connect`, `di
 | TLA+ property | Spec rules | Tests |
 |---|---|---|
 | `LegalEvents` | One event per state change, none without one (§6.1, §7.1); event order inside a step (§6.1) | I1, I7; model-based replay (§11.1) |
-| `ExactlyOnce` | Commit on delivery, reply position taken at once, other-stream publications ignored (§7.4, §9.4) | I8 |
+| `ExactlyOnce` | Commit on delivery, reply position taken at once (§7.4, §9.4) | I8 |
 | `NoStalePublication` | `transport_id`, `sub_session`, delivery only while subscribed (§7.4, §9.2) | I8, late-frame probes (§11.2) |
 | `DeltaBase` | Base reset per subscribe, first publication full, negotiated decoding (§7.5) | delta chaos, fdelta vectors |
 | `NoSubscribeOfSubscribedChannel` | Per-channel unsubscribe bookkeeping, unsubscribe deferral (§7.3) | replace/toggle probes; no 105 in real-server runs |
