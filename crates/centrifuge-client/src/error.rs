@@ -29,7 +29,8 @@ pub enum Error {
     Server(ServerError),
     /// A payload is invalid for the protocol (the JSON protocol needs valid JSON).
     InvalidData(String),
-    /// The transport rejected or failed the request.
+    /// The transport rejected or failed the request. The SDK doesn't return it now: calls
+    /// of a refused request end with [`Error::Timeout`].
     #[non_exhaustive]
     Transport {
         /// HTTP status, when there was one.

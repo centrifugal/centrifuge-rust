@@ -532,7 +532,7 @@ pub enum Error {
     DuplicateSubscription,
     Server(ServerError),          // { code: u32, message: String, temporary: bool }
     InvalidData(String),          // payload invalid for the chosen protocol
-    Transport { status: Option<u16>, message: String }, // e.g. an emulation request rejected with 413
+    Transport { status: Option<u16>, message: String }, // not returned now
     Configuration(String),
     WouldDeadlock,                // §9.5
 }
@@ -672,7 +672,7 @@ Wire-compatible with `centrifuge-js` (`transport_http_stream.ts`) and `centrifug
   - 2xx: delivered. A pending `send()` completes.
   - 404 (the server has no node for the session, e.g. it restarted), 401, 403, a 3xx redirect, ≥ 500, or a network error: close the transport so the client reconnects, instead of waiting for command timeouts (pattern 27).
   - 413 (body too large): the same as a server close 1009, `disconnected(3, "message size limit exceeded")`. Subscribes sent together would be too large again after a reconnect.
-  - Other statuses (e.g. 400, 429): nothing. The commands in that request end by their timeout, as in centrifuge-js, so a subscribe among them leads to a reconnect with code 3. They aren't sent again one by one, and the other requests of the batch aren't affected.
+  - Other statuses (e.g. 400, 429): nothing. The commands in that request end by their timeout, as in centrifuge-js, so a subscribe among them leads to a reconnect with code 3. A pending `send()` completes, since its request was written. The commands aren't sent again one by one, and the other requests of the batch aren't affected.
   - A session gone from a running node answers 204. Its stream ends, and that path handles it.
 - Closing the transport aborts the stream request **and** every emulation request in flight. No request outlives `disconnect()`/`close()`, so a connection pool can't fill with abandoned requests (pattern 26).
 - Emulation requests run on a separate pooled connection from the stream (HTTP/1.1 keep-alive, or a multiplexed HTTP/2 connection when ALPN gives `h2`).
@@ -1530,7 +1530,7 @@ Settled during implementation, 2026-10-27 (reviewed one by one):
 | 28 | A panicking handler stops the client visibly; the batch's other events are delivered; its publication isn't committed | §9.4 |
 | 29 | Ops after `close()` are dropped at the handle; `close().await` in a handler returns at once | §4.3 |
 | 30 | `Client::builder(url)` is infallible; `build()` validates | §4.1 |
-| 31 | Emulation POSTs: 404/401/403/3xx/5xx close the transport; other non-2xx fail that request's calls with `Error::Transport` | §5.7 |
+| 31 | Emulation POSTs: 404/401/403/3xx/5xx close the transport; 413 stops the client; after another non-2xx that request's commands end by their timeout | §5.7 |
 | 32 | A `Subscription` keeps its `Client` alive (strong reference; no cycle through handlers) | §9.8 |
 | 33 | The TLA+ replay narrows the model's schedules to the implemented ones (`tests/tla/Replay.tla`); the narrowed spec is model-checked exhaustively (`cargo xtask tla-check`; `MC_large` and `MC_large_emulation` only when named, as their state space outgrows 100 GB of disk) | §11.1 |
 | 34 | A system sleep longer than the no-ping window reconnects at once | §9.7 |

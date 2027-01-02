@@ -524,8 +524,8 @@ pub enum Input {
         /// Why.
         reason: CloseReason,
     },
-    /// Commands that couldn't be written without the transport closing (an
-    /// emulation request rejected on its own, e.g. HTTP 413).
+    /// Commands that couldn't be written without the transport closing. The
+    /// `centrifuge-client` crate doesn't send it.
     WriteFailed {
         /// Which transport.
         transport: TransportId,
