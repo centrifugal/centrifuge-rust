@@ -44,6 +44,8 @@ pub(super) struct Conn {
     pub(super) ping_window: Option<Duration>,
     pub(super) pong: bool,
     pub(super) reconnect_attempts: u32,
+    /// Connections in a row that ended with data that can't be decoded.
+    pub(super) bad_data_attempts: u32,
     pub(super) reset_pending: bool,
     /// Fallback (docs/spec.md §5.8).
     pub(super) index: usize,
@@ -73,6 +75,7 @@ impl Conn {
             ping_window: None,
             pong: false,
             reconnect_attempts: 0,
+            bad_data_attempts: 0,
             reset_pending: false,
             index: 0,
             transport_was_open: false,
@@ -132,6 +135,7 @@ impl Core {
         }
         self.state = State::Connecting;
         self.conn.reconnect_attempts = 0;
+        self.conn.bad_data_attempts = 0;
         out.event(Event::Connecting {
             code: connecting::CONNECT_CALLED,
             reason: "connect called".into(),
@@ -634,7 +638,6 @@ impl Core {
         if self.conn.reset_pending && self.state == State::Connected {
             self.conn.reset_pending = false;
             self.conn.reconnect_attempts = 0;
-            self.timers.cancel(TimerKey::BackoffReset);
         }
     }
 
@@ -756,7 +759,7 @@ impl Core {
                         message: e.to_string(),
                         source: None,
                     });
-                    self.terminate(disconnected::BAD_PROTOCOL, "bad protocol", now, out);
+                    self.bad_data(transport, now, out);
                 } else {
                     // A captive portal, a misrouted proxy, a TLS-inspecting box:
                     // a transport failure, not a stop (docs/spec.md §5.3).
@@ -839,6 +842,24 @@ impl Core {
         }
     }
 
+    /// Undecodable data on a proven connection: almost always a proxy or a login
+    /// page of a network in the way, which goes away (docs/spec.md §5.3). A faulty
+    /// server can send it after every connect, so the backoff grows while
+    /// connections keep ending this way, also when a ping reset it.
+    fn bad_data(&mut self, transport: TransportId, now: Instant, out: &mut Outputs) {
+        let attempts = self.conn.bad_data_attempts;
+        self.conn.reconnect_attempts = self.conn.reconnect_attempts.max(attempts);
+        // The teardown starts the count again, as for any other reason.
+        self.transport_lost(
+            transport,
+            connecting::TRANSPORT_CLOSED,
+            "bad data",
+            now,
+            out,
+        );
+        self.conn.bad_data_attempts = attempts.saturating_add(1);
+    }
+
     /// A disconnect advice from the server (push or close frame).
     fn server_disconnect(
         &mut self,
@@ -893,6 +914,7 @@ impl Core {
         self.flows
             .retain(|_, f| matches!(f, Flow::SubState { .. } | Flow::SubToken { .. }));
         if was == State::Connected {
+            self.conn.bad_data_attempts = 0;
             self.generation += 1;
         }
         self.conn.reset_pending = false;

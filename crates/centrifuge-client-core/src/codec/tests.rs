@@ -140,7 +140,7 @@ mod json {
               \n\
               {}\n",
         );
-        let replies = decode_frame(Protocol::Json, frame.clone(), MAX).unwrap();
+        let replies = decode(Protocol::Json, frame.clone(), MAX).unwrap();
         assert_eq!(replies.len(), 3);
         let c = replies[0].connect.as_ref().unwrap();
         assert_eq!((c.client.as_str(), c.ping, c.pong), ("c1", 25, true));
@@ -159,11 +159,11 @@ mod json {
     #[test]
     fn unknown_fields_are_ignored_and_bad_shapes_rejected() {
         let ok = Bytes::from_static(br#"{"id":3,"future_field":{"x":1},"rpc":{"data":"str"}}"#);
-        let r = decode_frame(Protocol::Json, ok, MAX).unwrap();
+        let r = decode(Protocol::Json, ok, MAX).unwrap();
         assert_eq!(&r[0].rpc.as_ref().unwrap().data[..], br#""str""#);
         for bad in [&b"{"[..], b"[1]", br#"{"id":"x"}"#, b"<html>"] {
             assert!(
-                decode_frame(Protocol::Json, Bytes::from_static(bad), MAX).is_err(),
+                decode(Protocol::Json, Bytes::from_static(bad), MAX).is_err(),
                 "{bad:?}"
             );
         }
@@ -176,6 +176,31 @@ mod json {
             String::from_utf8(body).unwrap(),
             r#"{"session":"s1","node":"n1","data":"{\"id\":1}"}"#
         );
+    }
+}
+
+fn decode(protocol: Protocol, frame: Bytes, max: usize) -> Result<Vec<proto::Reply>, DecodeError> {
+    let mut out = Vec::new();
+    decode_frame(protocol, frame, max, &mut out).map(|()| out)
+}
+
+/// The replies before the bad data of a frame are kept.
+#[test]
+fn replies_before_undecodable_data_are_kept() {
+    let reply = proto::Reply {
+        id: 7,
+        ..Default::default()
+    };
+    let mut protobuf = Vec::new();
+    reply.encode_length_delimited(&mut protobuf).unwrap();
+    protobuf.extend_from_slice(b"<html>");
+    let mut frames = vec![(Protocol::Protobuf, protobuf)];
+    #[cfg(feature = "json")]
+    frames.push((Protocol::Json, b"{\"id\":7}\n<html>\n{\"id\":8}".to_vec()));
+    for (protocol, frame) in frames {
+        let mut out = Vec::new();
+        assert!(decode_frame(protocol, Bytes::from(frame), MAX, &mut out).is_err());
+        assert_eq!(out, std::slice::from_ref(&reply), "{protocol:?}");
     }
 }
 
@@ -202,7 +227,7 @@ fn protobuf_round_trip_and_zero_copy() {
     .encode_length_delimited(&mut frame)
     .unwrap();
     let frame = Bytes::from(frame);
-    let got = decode_frame(Protocol::Protobuf, frame.clone(), MAX).unwrap();
+    let got = decode(Protocol::Protobuf, frame.clone(), MAX).unwrap();
     assert_eq!(got.len(), 2);
     let data = &got[0].push.as_ref().unwrap().r#pub.as_ref().unwrap().data;
     assert_eq!(&data[..], b"\x00\x01binary");
@@ -229,13 +254,18 @@ fn frame_limits_and_truncation() {
     prost::encode_length_delimiter(100, &mut frame).unwrap();
     frame.extend_from_slice(&[0; 10]);
     assert_eq!(
-        decode_frame(Protocol::Protobuf, Bytes::from(frame), MAX),
+        decode(Protocol::Protobuf, Bytes::from(frame), MAX),
         Err(DecodeError::Truncated)
     );
+    // A whole frame can't hold a message of this length: an HTML page, for example.
     let mut frame = Vec::new();
     prost::encode_length_delimiter(5000, &mut frame).unwrap();
+    assert_eq!(
+        decode(Protocol::Protobuf, Bytes::from(frame), 1000),
+        Err(DecodeError::Truncated)
+    );
     assert!(matches!(
-        decode_frame(Protocol::Protobuf, Bytes::from(frame), 1000),
+        decode(Protocol::Protobuf, Bytes::from(vec![0; 1001]), 1000),
         Err(DecodeError::TooLarge { .. })
     ));
 }

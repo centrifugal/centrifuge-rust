@@ -74,17 +74,15 @@ pub(super) async fn run(ctx: Ctx) {
             .bytes_in
             .fetch_add(data.len() as u64, Ordering::Relaxed);
         let len = data.len();
-        match codec::decode_frame(ctx.protocol, data, ctx.max_message_size) {
-            Ok(replies) => {
-                if !ctx.route(replies, len).await {
-                    return;
-                }
-            }
-            Err(e) => {
-                // Nothing after it in the frame is dispatched (patterns 73, 81).
-                ctx.closed(super::decode_close(&e)).await;
-                return;
-            }
+        let mut replies = Vec::new();
+        let res = codec::decode_frame(ctx.protocol, data, ctx.max_message_size, &mut replies);
+        if !ctx.route(replies, len).await {
+            return;
+        }
+        if let Err(e) = res {
+            // Nothing after it in the frame is dispatched (patterns 73, 81).
+            ctx.closed(super::decode_close(&e)).await;
+            return;
         }
     }
 }
