@@ -532,7 +532,7 @@ pub enum Error {
     DuplicateSubscription,
     Server(ServerError),          // { code: u32, message: String, temporary: bool }
     InvalidData(String),          // payload invalid for the chosen protocol
-    Transport { status: Option<u16>, message: String }, // e.g. an emulation request rejected with 413
+    Transport { status: Option<u16>, message: String }, // not returned now
     Configuration(String),
     WouldDeadlock,                // §9.5
 }
@@ -671,7 +671,8 @@ Wire-compatible with `centrifuge-js` (`transport_http_stream.ts`) and `centrifug
 - Response handling:
   - 2xx: delivered. A pending `send()` completes.
   - 404 (the server has no node for the session, e.g. it restarted), 401, 403, a 3xx redirect, ≥ 500, or a network error: close the transport so the client reconnects, instead of waiting for command timeouts (pattern 27).
-  - Other statuses (e.g. 413 body too large): fail only the commands in that request with a write error.
+  - 413 (body too large): the same as a server close 1009, `disconnected(3, "message size limit exceeded")`. Subscribes sent together would be too large again after a reconnect.
+  - Other statuses (e.g. 400, 429): nothing. The commands in that request end by their timeout, as in centrifuge-js, so a subscribe among them leads to a reconnect with code 3. A pending `send()` completes, since its request was written. The commands aren't sent again one by one, and the other requests of the batch aren't affected.
   - A session gone from a running node answers 204. Its stream ends, and that path handles it.
 - Closing the transport aborts the stream request **and** every emulation request in flight. No request outlives `disconnect()`/`close()`, so a connection pool can't fill with abandoned requests (pattern 26).
 - Emulation requests run on a separate pooled connection from the stream (HTTP/1.1 keep-alive, or a multiplexed HTTP/2 connection when ALPN gives `h2`).
@@ -1081,7 +1082,7 @@ Waiters (`ready()`, calls waiting for the connection) first wait until `applied_
 
 1. The call future reads the snapshot. If the client is connected (and, for a subscription method, the subscription is subscribed), it inserts a `oneshot` into the call table under the current `transport_id` and queues its command on that transport's writer. The insert is refused if teardown already closed that `transport_id` in the table, so no call can be left behind after a sweep.
 2. **The reader resolves call replies directly** from the call table, without passing through the driver. The table records the result kind each call expects. A reply without it (§5.6, "malformed") fails the call with `ClientDisconnected` and sends the driver a bad-protocol close. A join, leave or presence entry without `ClientInfo` decodes as empty info, as centrifuge-go does. State-changing replies (connect, subscribe, unsubscribe, refresh, sub_refresh) go to the driver as `Input::Item`. A reply nobody waits for is dropped (TLA+ `Sdk_StaleReply`).
-3. A failed write fails exactly the calls in that frame (pattern 41): with `ClientDisconnected` when the transport broke, and with `Error::Transport { status }` when an emulation request was rejected on its own (e.g. HTTP 413, §5.7). A fast-path call wakes the writer itself.
+3. A failed write fails exactly the calls in that frame (pattern 41): with `ClientDisconnected` when the transport broke, while the calls of an emulation request refused on its own (§5.7) end by their timeout. A fast-path call wakes the writer itself.
 4. On teardown, the driver first delivers the close events, then fails that transport's calls with `ClientDisconnected` (pattern 47).
 5. The timeout runs in the call future: `select! { biased; reply, sleep(timeout) }`, so a reply already received wins (pattern 28). A sleep that completes more than 1 s late gets a 1 s grace (§9.7).
 6. **When not connected** (or the subscription isn't subscribed), the call future waits on the snapshot `watch` up to `timeout`. It fails when the client enters `disconnected` or `closed` (`disconnects` changed). A subscription call or `sub.ready()` fails with `SubscriptionUnsubscribed` when `unsubscribes` changes, which catches an `unsubscribe()` + `subscribe()` too quick to observe, and `remove_subscription()` (centrifuge-go C3, centrifuge-python N2). A call made from a `disconnected` handler therefore waits for the next connect. That's the intended exception to pattern 8, and a test pins it. A call made while disconnected waits for the next connect, as in centrifuge-js and the TLA+ decision "method calls made while disconnected wait for the next connect; `disconnect()` fails them".
@@ -1179,9 +1180,9 @@ enum Inbound { Messages(Vec<Reply>), Closed { code: Option<u16>, reason: String 
 ```
 
 - Phase 1 has two implementations: WebSocket (tokio-tungstenite) and HTTP-streaming (hyper).
-- The core never touches sockets, and the driver only through this trait. It sees opens, message batches, a single `Closed`, and write outcomes, all tagged with `transport_id`.
+- The core never touches sockets, and the driver only through this trait. It sees opens, message batches and a single `Closed`, all tagged with `transport_id`.
 - For emulation, `FrameWriter` needs the session and node. The driver and the call fast path pass them with each frame (`OutgoingFrame { data, call_ids, session, node }`), so the writer stays stateless about the connection.
-- A write outcome comes back to the driver (and to the call table for call frames). A failed write fails exactly the calls in that frame (pattern 41), and for emulation may close the transport (§5.7).
+- A failed write doesn't come back to the driver on its own. When it breaks the transport, the driver gets `Closed`. An emulation request refused on its own (§5.7) changes nothing, and its calls end by their timeout.
 - The trait also lets tests use an in-memory transport, and keeps a wasm or WebTransport implementation possible later. It stays internal.
 
 ### 9.7 Timers
@@ -1529,7 +1530,7 @@ Settled during implementation, 2026-10-27 (reviewed one by one):
 | 28 | A panicking handler stops the client visibly; the batch's other events are delivered; its publication isn't committed | §9.4 |
 | 29 | Ops after `close()` are dropped at the handle; `close().await` in a handler returns at once | §4.3 |
 | 30 | `Client::builder(url)` is infallible; `build()` validates | §4.1 |
-| 31 | Emulation POSTs: 404/401/403/3xx/5xx close the transport; other non-2xx fail that request's calls with `Error::Transport` | §5.7 |
+| 31 | Emulation POSTs: 404/401/403/3xx/5xx close the transport; 413 stops the client; after another non-2xx that request's commands end by their timeout | §5.7 |
 | 32 | A `Subscription` keeps its `Client` alive (strong reference; no cycle through handlers) | §9.8 |
 | 33 | The TLA+ replay narrows the model's schedules to the implemented ones (`tests/tla/Replay.tla`); the narrowed spec is model-checked exhaustively (`cargo xtask tla-check`; `MC_large` and `MC_large_emulation` only when named, as their state space outgrows 100 GB of disk) | §11.1 |
 | 34 | A system sleep longer than the no-ping window reconnects at once | §9.7 |

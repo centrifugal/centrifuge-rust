@@ -112,12 +112,6 @@ pub(crate) enum Inbound {
         transport: TransportId,
         reason: CloseReason,
     },
-    #[cfg_attr(not(feature = "http-stream"), allow(dead_code))]
-    WriteFailed {
-        transport: TransportId,
-        command_ids: Vec<u32>,
-        had_pong: bool,
-    },
 }
 
 /// When the current transport last delivered a decoded message, as nanoseconds
@@ -325,7 +319,7 @@ fn decode_close(e: &DecodeError) -> CloseReason {
 }
 
 /// Fails the fast-path calls of failed requests, and their `send()`s, with
-/// `err` (e.g. `Transport { status: 413 }` for a rejected emulation request).
+/// `err`.
 fn fail_calls(shared: &Shared, reqs: &mut [WriteReq], err: &crate::Error) {
     let mut calls = lock(&shared.calls);
     for r in reqs {

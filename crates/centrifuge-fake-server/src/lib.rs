@@ -170,6 +170,7 @@ pub(crate) struct Faults {
     pub(crate) refuse_stream: Option<u16>,
     pub(crate) hang_stream: bool,
     pub(crate) emulation_status: Option<u16>,
+    pub(crate) refuse_emulation: Option<(usize, u16)>,
     pub(crate) hang_emulation: bool,
     pub(crate) split_writes: Option<usize>,
     pub(crate) stale_close: Option<Duration>,
@@ -552,6 +553,11 @@ impl FakeServer {
     /// Answer emulation requests with this status (commands dropped).
     pub fn emulation_status(&self, status: Option<u16>) {
         self.faults(|f| f.emulation_status = status);
+    }
+
+    /// Answer the next `n` emulation requests with this status (commands dropped).
+    pub fn refuse_emulation(&self, n: usize, status: u16) {
+        self.faults(|f| f.refuse_emulation = Some((n, status)));
     }
 
     /// Never answer emulation requests.

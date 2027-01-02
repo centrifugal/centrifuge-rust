@@ -7,12 +7,10 @@ use std::sync::atomic::Ordering;
 
 use centrifuge_client_core::codec::{self, Protocol};
 use centrifuge_client_core::machine::CloseReason;
-use centrifuge_client_core::proto;
 use tokio::sync::mpsc;
 use url::Url;
 
-use super::{Ctx, Inbound, WriteReq, drain, encode_frames, fail_calls, mark_sent};
-use crate::shared::CALL_ID_BASE;
+use super::{Ctx, WriteReq, drain, encode_frames, fail_calls, mark_sent};
 
 pub(super) fn content_type(protocol: Protocol) -> &'static str {
     if protocol == Protocol::Protobuf {
@@ -55,8 +53,9 @@ pub(super) enum PostError {
     /// The outcome is unknown, or the session is unusable: close and
     /// reconnect.
     Close(CloseReason),
-    /// Only this request's commands fail (e.g. 413).
-    Rejected(u16),
+    /// Refused, without a word about the session (e.g. 400, 429): its commands
+    /// end by their timeout (as centrifuge-js).
+    Refused(u16),
 }
 
 /// What an emulation request's HTTP status means.
@@ -75,8 +74,15 @@ pub(super) fn post_status(status: u16) -> Result<(), PostError> {
             message: format!("emulation request answered with status {status}"),
             source: None,
         }))
+    } else if status == 413 {
+        // Too large: as a WebSocket close 1009. Subscribes sent together would be
+        // too large again after a reconnect.
+        Err(PostError::Close(CloseReason::Frame {
+            code: 1009,
+            reason: String::new(),
+        }))
     } else {
-        Err(PostError::Rejected(status))
+        Err(PostError::Refused(status))
     }
 }
 
@@ -109,12 +115,6 @@ pub(super) async fn emulation_writer(
             .iter_mut()
             .flat_map(|r| std::mem::take(&mut r.cmds))
             .collect();
-        let core_ids: Vec<u32> = cmds
-            .iter()
-            .map(|c| c.id)
-            .filter(|id| *id > 0 && *id < CALL_ID_BASE)
-            .collect();
-        let had_pong = cmds.iter().any(|c| *c == proto::Command::default());
         let Some((session, node)) = emu else {
             fail_calls(&ctx.shared, &mut reqs, &crate::Error::ClientDisconnected);
             continue;
@@ -169,26 +169,13 @@ pub(super) async fn emulation_writer(
                 Err(PostError::Close(reason)) => {
                     // 404 (the session's node is gone), 5xx, a network error, a
                     // hang: the outcome is unknown, so close and reconnect (§5.7).
+                    // 413 closes too, and stops the client.
                     fail_calls(&ctx.shared, &mut reqs, &crate::Error::ClientDisconnected);
                     ctx.closed(reason).await;
                     return;
                 }
-                Err(PostError::Rejected(status)) => {
-                    // E.g. 413: only this request's commands fail.
-                    fail_calls(
-                        &ctx.shared,
-                        &mut reqs,
-                        &crate::Error::Transport {
-                            status: Some(status),
-                            message: format!("emulation request rejected with status {status}"),
-                        },
-                    );
-                    ctx.report(Inbound::WriteFailed {
-                        transport: ctx.id,
-                        command_ids: core_ids.clone(),
-                        had_pong,
-                    })
-                    .await;
+                Err(PostError::Refused(status)) => {
+                    tracing::debug!(target: "centrifuge", status, "emulation request refused");
                 }
             }
         }
@@ -198,7 +185,7 @@ pub(super) async fn emulation_writer(
 
 #[cfg(test)]
 mod tests {
-    use super::{PostError, post_status};
+    use super::{CloseReason, PostError, post_status};
 
     #[test]
     fn post_status_classes() {
@@ -208,11 +195,15 @@ mod tests {
         for s in [301, 302, 401, 403, 404, 500, 502, 503] {
             assert!(matches!(post_status(s), Err(PostError::Close(_))), "{s}");
         }
-        for s in [400, 409, 413, 429] {
+        for s in [400, 409, 429] {
             assert!(
-                matches!(post_status(s), Err(PostError::Rejected(x)) if x == s),
+                matches!(post_status(s), Err(PostError::Refused(x)) if x == s),
                 "{s}"
             );
         }
+        assert!(matches!(
+            post_status(413),
+            Err(PostError::Close(CloseReason::Frame { code: 1009, .. }))
+        ));
     }
 }
