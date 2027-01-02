@@ -22,7 +22,8 @@ pub mod disconnected {
     pub const UNAUTHORIZED: u32 = 1;
     /// A broken delta chain, a malformed reply, or a handler panic. The reason names which.
     pub const BAD_PROTOCOL: u32 = 2;
-    /// An incoming message exceeded `max_message_size`.
+    /// A message was too large: an incoming one for `max_message_size`, or an outgoing one
+    /// for the server or a proxy (WebSocket close code 1009, HTTP status 413).
     pub const MESSAGE_SIZE_LIMIT: u32 = 3;
 }
 

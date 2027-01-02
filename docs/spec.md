@@ -1180,9 +1180,9 @@ enum Inbound { Messages(Vec<Reply>), Closed { code: Option<u16>, reason: String 
 ```
 
 - Phase 1 has two implementations: WebSocket (tokio-tungstenite) and HTTP-streaming (hyper).
-- The core never touches sockets, and the driver only through this trait. It sees opens, message batches, a single `Closed`, and write outcomes, all tagged with `transport_id`.
+- The core never touches sockets, and the driver only through this trait. It sees opens, message batches and a single `Closed`, all tagged with `transport_id`.
 - For emulation, `FrameWriter` needs the session and node. The driver and the call fast path pass them with each frame (`OutgoingFrame { data, call_ids, session, node }`), so the writer stays stateless about the connection.
-- A write outcome comes back to the driver (and to the call table for call frames). A failed write fails exactly the calls in that frame (pattern 41), and for emulation may close the transport (§5.7).
+- A failed write doesn't come back to the driver on its own. When it breaks the transport, the driver gets `Closed`. An emulation request refused on its own (§5.7) changes nothing, and its calls end by their timeout.
 - The trait also lets tests use an in-memory transport, and keeps a wasm or WebTransport implementation possible later. It stays internal.
 
 ### 9.7 Timers
