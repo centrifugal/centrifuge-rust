@@ -417,8 +417,18 @@ async fn http_stream(inner: Arc<Inner>, req: Request<Incoming>) -> Response<Body
 
 async fn emulation(inner: Arc<Inner>, req: Request<Incoming>) -> Response<Body> {
     let (status, hang) = {
-        let st = inner.st();
-        (st.faults.emulation_status, st.faults.hang_emulation)
+        let mut st = inner.st();
+        let refused = match st.faults.refuse_emulation {
+            Some((n, status)) if n > 0 => {
+                st.faults.refuse_emulation = Some((n - 1, status));
+                Some(status)
+            }
+            _ => None,
+        };
+        (
+            refused.or(st.faults.emulation_status),
+            st.faults.hang_emulation,
+        )
     };
     if hang {
         std::future::pending::<()>().await;

@@ -325,21 +325,6 @@ impl Driver {
             Inbound::Closed { transport, reason } => {
                 self.step(Input::Closed { transport, reason }, None).await;
             }
-            Inbound::WriteFailed {
-                transport,
-                command_ids,
-                had_pong,
-            } => {
-                self.step(
-                    Input::WriteFailed {
-                        transport,
-                        command_ids,
-                        had_pong,
-                    },
-                    None,
-                )
-                .await;
-            }
         }
     }
 

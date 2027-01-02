@@ -32,7 +32,7 @@ pub enum Error {
     /// The transport rejected or failed the request.
     #[non_exhaustive]
     Transport {
-        /// HTTP status, when there was one (e.g. 413 from the emulation endpoint).
+        /// HTTP status, when there was one.
         status: Option<u16>,
         /// A description.
         message: String,

@@ -9,6 +9,8 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use centrifuge::{Error, HistoryOptions, Protocol, State, SubState, TransportKind};
@@ -433,28 +435,87 @@ async fn closing_session_stops_inflight_emulation_request() {
     client.close().await;
 }
 
-/// A `send()` whose emulation request the server rejects (e.g. 413) fails with
-/// the transport's status, as documented, not as a disconnect.
+/// Too large an emulation request (413) stops the client, as a WebSocket close 1009.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rejected_send_reports_the_status() {
+async fn too_large_emulation_request_stops_the_client() {
     let srv = server().await;
-    let client = builder(&srv, TransportKind::HttpStream, Protocol::Json)
+    let (r, mut ev) = recorder();
+    let client = record_client(builder(&srv, TransportKind::HttpStream, Protocol::Json), &r)
         .build()
         .unwrap();
     client.connect().unwrap();
     client.ready(None).await.unwrap();
     srv.emulation_status(Some(413));
-    let r = client.send(r#"{"big":1}"#).await;
-    assert!(
-        matches!(
-            r,
-            Err(Error::Transport {
-                status: Some(413),
-                ..
-            })
-        ),
-        "{r:?}"
+    let res = client.publish("x", r#"{"big":1}"#).await;
+    assert!(matches!(res, Err(Error::ClientDisconnected)), "{res:?}");
+    assert_eq!(
+        ev.wait("disconnected").await,
+        "disconnected 3 message size limit exceeded"
     );
-    srv.emulation_status(None);
+    client.close().await;
+}
+
+/// Many subscribes go out as several requests. When one is refused (429), its subscribes
+/// end by their timeout, and no subscription ends: the others were sent, and sending them
+/// again on the same connection would be answered with "already subscribed".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_emulation_request_ends_no_subscription() {
+    const SUBS: usize = 400;
+    let srv = server().await;
+    let (r, mut ev) = recorder();
+    let client = record_client(
+        builder(&srv, TransportKind::HttpStream, Protocol::Json)
+            .timeout(Duration::from_millis(500)),
+        &r,
+    )
+    .build()
+    .unwrap();
+    // As the server: a second subscribe on the same connection is an error.
+    let seen = Arc::new(Mutex::new(std::collections::HashSet::new()));
+    let (s1, s2) = (seen.clone(), seen.clone());
+    srv.on_connect(move |_| {
+        s1.lock().unwrap().clear();
+        Ok(centrifuge_fake_server::proto::ConnectResult {
+            client: "c".into(),
+            ping: 25,
+            ..Default::default()
+        })
+    });
+    srv.on_subscribe(move |req| {
+        if s2.lock().unwrap().insert(req.channel.clone()) {
+            return Ok(centrifuge_fake_server::proto::SubscribeResult::default());
+        }
+        Err(centrifuge_fake_server::proto::Error {
+            code: 105,
+            message: "already subscribed".into(),
+            temporary: false,
+        })
+    });
+    let unsubscribed = Arc::new(AtomicUsize::new(0));
+    let subs: Vec<_> = (0..SUBS)
+        .map(|i| {
+            let n = unsubscribed.clone();
+            let sub = client
+                .new_subscription(format!("a-rather-long-channel-name-to-fill-the-frames:{i}"))
+                .on_unsubscribed(move |_, _| {
+                    n.fetch_add(1, Ordering::SeqCst);
+                })
+                .build()
+                .unwrap();
+            sub.subscribe();
+            sub
+        })
+        .collect();
+    srv.refuse_emulation(1, 429);
+    client.connect().unwrap();
+    // The refused subscribes aren't answered: reconnect, and subscribe all again.
+    assert_eq!(
+        ev.wait("connecting 3").await,
+        "connecting 3 subscribe timeout"
+    );
+    for sub in &subs {
+        sub.ready(Some(Duration::from_secs(5))).await.unwrap();
+    }
+    assert_eq!(unsubscribed.load(Ordering::SeqCst), 0);
     client.close().await;
 }
