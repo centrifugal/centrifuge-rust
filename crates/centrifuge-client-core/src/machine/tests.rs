@@ -2243,3 +2243,59 @@ fn server_sub_reply_publication_of_another_stream_keeps_the_position() {
     let s = &h.core.server_subs["news"];
     assert_eq!((s.offset, s.epoch.as_str()), (5, "e1"));
 }
+
+/// The offsets of a new stream repeat those delivered before.
+#[test]
+fn publications_of_a_new_stream_are_not_duplicates_of_the_old_one() {
+    let position = |epoch: &str, was_recovering: bool| proto::SubscribeResult {
+        recoverable: true,
+        was_recovering,
+        epoch: epoch.into(),
+        ..Default::default()
+    };
+    let server_side = |epoch: &str, was: bool| proto::ConnectResult {
+        subs: [("server".to_owned(), position(epoch, was))].into(),
+        ..Default::default()
+    };
+    let mut h = H::json();
+    let mut cfg = SubConfig::new("news");
+    cfg.recoverable = true;
+    h.new_sub(1, cfg);
+    h.op(Op::Subscribe(1));
+    let mut t = h.connect_with(server_side("e1", false));
+    let id = subscribe_cmd(&h.take_commands()).id;
+    h.reply(t, subscribe_ok(id, position("e1", false)));
+    for again in [false, true] {
+        if again {
+            let (next, connect) = reconnect(&mut h, t);
+            t = next;
+            h.reply(
+                t,
+                proto::Reply {
+                    id: connect.id,
+                    connect: Some(server_side("e2", true)),
+                    ..Default::default()
+                },
+            );
+            let id = subscribe_cmd(&h.take_commands()).id;
+            h.reply(t, subscribe_ok(id, position("e2", true)));
+        }
+        h.take_events();
+        for channel in ["news", "server"] {
+            for offset in [1, 2] {
+                let mut push = news_push(offset);
+                push.channel = channel.into();
+                h.push(t, push);
+            }
+        }
+        assert_eq!(
+            names(&h.take_events()),
+            [
+                "pub(1,1)",
+                "pub(1,2)",
+                "server_pub(server,1)",
+                "server_pub(server,2)"
+            ]
+        );
+    }
+}
