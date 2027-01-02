@@ -587,53 +587,6 @@ fn refresh_deadlines_move_earlier_after_a_sleep() {
     assert!(h.deadline(TimerKey::Refresh) <= h.now, "due now");
 }
 
-/// The defensive dedupe of live publications (§7.4) covers server-side
-/// subscriptions too: an offset already delivered isn't delivered again.
-#[test]
-fn server_side_live_publication_dedupe() {
-    let mut h = H::json();
-    let mut subs = HashMap::new();
-    subs.insert(
-        "s1".to_owned(),
-        proto::SubscribeResult {
-            recoverable: true,
-            positioned: true,
-            epoch: "e".into(),
-            offset: 5,
-            ..Default::default()
-        },
-    );
-    let t = h.connect_with(proto::ConnectResult {
-        client: "c".into(),
-        subs,
-        ..Default::default()
-    });
-    h.take_events();
-    for offset in [5, 6, 6] {
-        h.push(
-            t,
-            proto::Push {
-                channel: "s1".into(),
-                r#pub: Some(publication(offset, b"{}")),
-                ..Default::default()
-            },
-        );
-    }
-    let offsets: Vec<u64> = h
-        .take_events()
-        .into_iter()
-        .filter_map(|e| match e {
-            Event::ServerPublication { publication, .. } => Some(publication.offset),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        offsets,
-        [5, 6],
-        "6 arrives once; the reply's position, 5, doesn't count"
-    );
-}
-
 #[test]
 fn late_timer_gets_one_grace_period() {
     let mut h = H::json();
@@ -974,7 +927,7 @@ fn panicking_handler_does_not_commit_and_stops_the_client() {
 }
 
 #[test]
-fn live_publication_dedupe_and_other_stream_publications() {
+fn other_stream_publications_keep_the_position() {
     let mut h = H::json();
     let mut cfg = SubConfig::new("news");
     cfg.recoverable = true;
@@ -995,21 +948,8 @@ fn live_publication_dedupe_and_other_stream_publications() {
         ),
     );
     h.take_events();
-    for off in [5, 6, 6] {
-        h.push(
-            t,
-            proto::Push {
-                channel: "news".into(),
-                r#pub: Some(publication(off, b"{}")),
-                ..Default::default()
-            },
-        );
-    }
-    assert_eq!(
-        names(&h.take_events()),
-        ["pub(1,5)", "pub(1,6)"],
-        "duplicates of delivered offsets are dropped; the reply's position, 5, doesn't count"
-    );
+    h.push(t, news_push(6));
+    assert_eq!(names(&h.take_events()), ["pub(1,6)"]);
     let mut other = publication(100, b"{}");
     other.channel = "news:other".into();
     h.push(
@@ -2135,9 +2075,8 @@ fn publications_below_the_reply_position_are_delivered() {
     let t = h.connect();
     let id = subscribe_cmd(&h.take_commands()).id;
     h.reply(t, subscribe_ok(id, cache_recovery_reply()));
-    // 5 and the second 6 were delivered already.
     assert_eq!(h.core.subs[&1].offset, 5, "where it is delivered up to");
-    for offset in [5, 6, 6, 7] {
+    for offset in [6, 7] {
         h.push(t, news_push(offset));
     }
     let events = names(&h.take_events());
@@ -2156,7 +2095,7 @@ fn server_sub_publications_below_the_reply_position_are_delivered() {
         ..Default::default()
     });
     assert_eq!(h.core.server_subs["news"].offset, 5);
-    for offset in [5, 6, 6, 7] {
+    for offset in [6, 7] {
         h.push(t, news_push(offset));
     }
     let events = names(&h.take_events());
@@ -2242,60 +2181,4 @@ fn server_sub_reply_publication_of_another_stream_keeps_the_position() {
     );
     let s = &h.core.server_subs["news"];
     assert_eq!((s.offset, s.epoch.as_str()), (5, "e1"));
-}
-
-/// The offsets of a new stream repeat those delivered before.
-#[test]
-fn publications_of_a_new_stream_are_not_duplicates_of_the_old_one() {
-    let position = |epoch: &str, was_recovering: bool| proto::SubscribeResult {
-        recoverable: true,
-        was_recovering,
-        epoch: epoch.into(),
-        ..Default::default()
-    };
-    let server_side = |epoch: &str, was: bool| proto::ConnectResult {
-        subs: [("server".to_owned(), position(epoch, was))].into(),
-        ..Default::default()
-    };
-    let mut h = H::json();
-    let mut cfg = SubConfig::new("news");
-    cfg.recoverable = true;
-    h.new_sub(1, cfg);
-    h.op(Op::Subscribe(1));
-    let mut t = h.connect_with(server_side("e1", false));
-    let id = subscribe_cmd(&h.take_commands()).id;
-    h.reply(t, subscribe_ok(id, position("e1", false)));
-    for again in [false, true] {
-        if again {
-            let (next, connect) = reconnect(&mut h, t);
-            t = next;
-            h.reply(
-                t,
-                proto::Reply {
-                    id: connect.id,
-                    connect: Some(server_side("e2", true)),
-                    ..Default::default()
-                },
-            );
-            let id = subscribe_cmd(&h.take_commands()).id;
-            h.reply(t, subscribe_ok(id, position("e2", true)));
-        }
-        h.take_events();
-        for channel in ["news", "server"] {
-            for offset in [1, 2] {
-                let mut push = news_push(offset);
-                push.channel = channel.into();
-                h.push(t, push);
-            }
-        }
-        assert_eq!(
-            names(&h.take_events()),
-            [
-                "pub(1,1)",
-                "pub(1,2)",
-                "server_pub(server,1)",
-                "server_pub(server,2)"
-            ]
-        );
-    }
 }
