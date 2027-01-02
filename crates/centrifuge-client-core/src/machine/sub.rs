@@ -100,15 +100,19 @@ impl Sub {
         }
     }
 
-    /// Moves the position forward to a delivered publication (§7.4).
+    /// Moves the position to a delivered publication (§7.4).
     pub(super) fn commit(&mut self, offset: u64, epoch: Option<String>) {
-        if offset > self.offset {
-            self.offset = offset;
-        }
+        // Also backward: in cache mode the reply's offset can be higher than
+        // those of the stream.
+        self.offset = offset;
+        // The server sends the epoch only with the first publication of a
+        // stream. A reply for a channel with no stream yet carries an epoch that
+        // is not the stream's one (empty or a placeholder value), so the epoch of
+        // the publication replaces whatever is stored: the epoch stays opaque
+        // here. The server never delivers a publication whose epoch differs from
+        // a real epoch it already gave to the connection (§7.4).
         if let Some(e) = epoch {
-            if self.epoch.is_empty() {
-                self.epoch = e;
-            }
+            self.epoch = e;
         }
     }
 }
@@ -744,9 +748,7 @@ impl Core {
         // once (after a recovery it's the offset recovered from).
         if res.recoverable {
             s.recover = true;
-            if !res.epoch.is_empty() || s.epoch.is_empty() || s.epoch == INVALIDATED_EPOCH {
-                s.epoch.clone_from(&res.epoch);
-            }
+            s.epoch.clone_from(&res.epoch);
             s.offset = res.offset;
         } else {
             s.recover = false;
@@ -1096,16 +1098,6 @@ impl Core {
         let Some(s) = self.subs.get_mut(&key) else {
             return;
         };
-        let own_stream = p.channel.is_empty() || p.channel == s.cfg.channel;
-        // Defensive dedupe of live publications (§7.4).
-        if own_stream
-            && s.recover
-            && p.offset > 0
-            && p.offset <= s.offset
-            && (p.epoch.is_empty() || p.epoch == s.epoch)
-        {
-            return;
-        }
         let data = match resolve_data(s, protocol, max, &p) {
             Ok(d) => d,
             Err(e) => {
@@ -1115,7 +1107,7 @@ impl Core {
             }
         };
         let session = s.session;
-        if own_stream && p.offset > 0 {
+        if p.offset > 0 {
             let epoch = (!p.epoch.is_empty()).then(|| p.epoch.clone());
             self.commits.push(Commit::Sub {
                 sub: key,

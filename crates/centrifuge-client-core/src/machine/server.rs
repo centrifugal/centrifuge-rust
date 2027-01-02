@@ -18,14 +18,11 @@ impl ServerSub {
         self.recoverable
     }
 
+    /// As for client-side subscriptions (§7.4).
     pub(super) fn commit(&mut self, offset: u64, epoch: Option<String>) {
-        if offset > self.offset {
-            self.offset = offset;
-        }
+        self.offset = offset;
         if let Some(e) = epoch {
-            if self.epoch.is_empty() {
-                self.epoch = e;
-            }
+            self.epoch = e;
         }
     }
 }
@@ -81,12 +78,7 @@ impl Core {
         out: &mut Outputs,
     ) {
         let entry = self.server_subs.entry(channel.to_owned()).or_default();
-        if !res.epoch.is_empty()
-            || entry.epoch.is_empty()
-            || entry.epoch == super::sub::INVALIDATED_EPOCH
-        {
-            entry.epoch.clone_from(&res.epoch);
-        }
+        entry.epoch.clone_from(&res.epoch);
         entry.offset = res.offset;
         entry.recoverable = res.recoverable;
         out.event(Event::ServerSubscribed {
@@ -142,21 +134,7 @@ impl Core {
             self.server_subs.remove(&channel);
             out.event(Event::ServerUnsubscribed { channel });
         } else if let Some(p) = push.r#pub {
-            let own_stream = p.channel.is_empty() || p.channel == channel;
-            // Defensive dedupe, as for client-side subscriptions (§7.4): a live
-            // publication at or below the committed offset of the same epoch
-            // was delivered already.
-            let duplicate = self.server_subs.get(&channel).is_some_and(|s| {
-                s.has_position()
-                    && own_stream
-                    && p.offset > 0
-                    && p.offset <= s.offset
-                    && (p.epoch.is_empty() || p.epoch == s.epoch)
-            });
-            if duplicate {
-                return;
-            }
-            if p.offset > 0 && own_stream {
+            if p.offset > 0 {
                 let epoch = (!p.epoch.is_empty()).then(|| p.epoch.clone());
                 self.commits.push(super::Commit::Server {
                     channel: channel.clone(),

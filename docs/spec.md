@@ -896,16 +896,15 @@ Steps:
 
 They apply to client-side and server-side subscriptions alike (patterns 77, 78):
 
-- On a publication: advance `offset` only when `pub.offset > 0`. Adopt the wire `Publication.epoch` (proto field 14, read by the core and not part of the public `Publication`) only if the stored epoch is empty, `pub.epoch` isn't empty, and `pub.channel` is empty.
-- **Publications of another stream** move nothing: a publication whose `pub.channel` is set and differs from the subscription's channel (a wildcard-style delivery) never moves the position and is never checked by the dedupe below (centrifuge-go "wildcard offset follows concrete channel").
+- On a publication: advance `offset` only when `pub.offset > 0`. Take the wire `Publication.epoch` (proto field 14, read by the core and not part of the public `Publication`) whenever `pub.offset > 0` and `pub.epoch` isn't empty, whatever epoch is stored. The server sets it only on the first publication of a stream, and a reply for a channel with no stream yet carries an epoch that isn't the stream's (empty, or a placeholder value). The epoch stays opaque to the core: no value is special-cased. The server never delivers a publication whose epoch differs from a real epoch the connection already knows, so this can't hide a stream reset.
 - On a subscribe/connect reply:
   - **Only a recoverable reply sets a position.** If `reply.recoverable` is false, the stored position is dropped and the recover flag cleared. Otherwise a `since` or `get_state` subscription to a channel without recovery would ask to recover, and report `recovered = false`, on every resubscribe (centrifuge-js #436, centrifuge-csharp A9).
-  - Adopt the reply's epoch only if `reply.epoch != ""` or the stored epoch is empty. An empty reply epoch means the server has no stream position right now, so keep the known one.
+  - **Take the reply's epoch as it is, also an empty one.** The server has no stream then; the epoch comes with the first publication. Keeping the old one would make the next recovery fail although nothing was lost.
   - **Take the reply's offset at once**, as centrifuge-js `_setSubscribed` does. After a successful recovery the server replies with the offset the client asked to recover from (`res.Offset = req.Offset` in `centrifuge` `client.go`), and the recovered publications then move it forward as they're delivered. Without recovery the reply has no publications and its offset is the stream top.
-  - **The position never moves backward.** A publication delivered from a reply (e.g. initial state from a subscribe proxy) moves the offset only to `max(stored, pub.offset)`.
+  - **A publication can move the position backward**, one of the reply too: in cache recovery mode the reply carries the offset the client asked with, also when the stream started again meanwhile and its offsets are lower. The position is always that of the last delivered publication.
   - `subscribed.stream_position` reports the reply's position. After a recovery that's the position recovered from, not the top. Apps that checkpoint should checkpoint from delivered publications, which the docs say.
 - The position moves **when the publication is delivered** (§9.4: its handler returned, or a stream consumer took it), and only for publications that are actually delivered (patterns 16, 68). Nothing the handler asks for runs before that commit, so a resubscribe started from the handler recovers *after* this publication (pattern 56). A publication that arrives while the subscription isn't `subscribed` is dropped and doesn't move the position.
-- **Defensive dedupe:** a *live* publication of the subscription's own stream with `0 < offset <= committed offset` in the same epoch is a duplicate (the committed offset is the last delivered one, or the reply's). It's dropped and logged at `warn`. Publications carried in a subscribe reply aren't deduplicated; the server already merged them. The server shouldn't send one (TLA+ server spec), but delivering it twice would break exactly-once for the app.
+- **Every publication is delivered,** whatever its offset, as centrifuge-js does. In a channel with recovery the server tracks the position of each subscriber and sends an offset once. A check here could only lose publications: after a cache recovery they can be below the position.
 - `unsubscribe()` keeps the position. `since` in the config seeds it for the first subscribe.
 - **Join and leave** pushes, like publications, are delivered only while `subscribed` in the current `sub_session`. Any other push for a subscription that isn't subscribed is dropped (centrifuge-go E3, centrifuge-python F6).
 
@@ -947,7 +946,6 @@ When the subscribe reply carries `id > 0`, pushes for that subscription arrive w
 ## 8. Server-side subscriptions
 
 - They're created from `connect.subs` and from `subscribe` pushes, and removed by `unsubscribe` pushes and by absence from a later connect reply.
-- **The defensive dedupe of live publications (§7.4) applies to server-side subscriptions too:** one at or below the committed offset of the same epoch is dropped.
 - **Any unsubscribe push removes a server-side subscription, whatever its code** (2500+ and 2502 included). The client can't resubscribe it (TLA+ decision).
 - Registry entries hold `(offset, epoch, recoverable)`. On reconnect, recoverable entries go into `ConnectRequest.subs` with `recover: true`.
 - When the client leaves `connected`, emit `subscribing(channel)` for each entry. Entries are kept.
@@ -1357,7 +1355,7 @@ A seeded random-operations runner against the fake server: random `connect`, `di
 | TLA+ property | Spec rules | Tests |
 |---|---|---|
 | `LegalEvents` | One event per state change, none without one (§6.1, §7.1); event order inside a step (§6.1) | I1, I7; model-based replay (§11.1) |
-| `ExactlyOnce` | Commit on delivery, reply position taken at once and never moved backward, dedupe of live publications on the committed offset, other-stream publications ignored (§7.4, §9.4) | I8 |
+| `ExactlyOnce` | Commit on delivery, reply position taken at once (§7.4, §9.4) | I8 |
 | `NoStalePublication` | `transport_id`, `sub_session`, delivery only while subscribed (§7.4, §9.2) | I8, late-frame probes (§11.2) |
 | `DeltaBase` | Base reset per subscribe, first publication full, negotiated decoding (§7.5) | delta chaos, fdelta vectors |
 | `NoSubscribeOfSubscribedChannel` | Per-channel unsubscribe bookkeeping, unsubscribe deferral (§7.3) | replace/toggle probes; no 105 in real-server runs |
@@ -1441,7 +1439,7 @@ Review the rest again whenever a transport or a subscription kind is added. The 
 | 8 | Calls fail fast only where TLA+ says so; calls from a `disconnected` handler wait for the next connect by design (§9.3) |
 | 9, 42 | Refreshes scoped to `conn_generation` / `sub_session` (§6.6, §7.6) |
 | 14 | Close and read errors of a transport the SDK closed are dropped by `transport_id` and never emit `error` (§6.5) |
-| 15, 16, 18, 21, 56, 68, 81 | Serial inbound items, transport tags, pending deliveries before inbound, commit on delivery, position never moved backward (§7.4, §9.2, §9.4) |
+| 15, 16, 18, 21, 56, 68, 81 | Serial inbound items, transport tags, pending deliveries before inbound, commit on delivery (§7.4, §9.2, §9.4) |
 | 19, 70 | Panics caught in handlers, the `error` handler, callbacks and the core step; reader/writer `JoinError` is terminal and visible (§7.2, §9.2, §9.4) |
 | 22, 57, 58, 82, 36 | Token and state invalidation rules (§6.5, §6.6, §7.1, §7.2, §7.7) |
 | 24, 25, 71, 72, 73 | Byte-stream reassembly with growable buffer and caps, JSON line cap, blank lines skipped, decode errors before the first message are transport failures, synchronous teardown (§5.3, §5.7) |

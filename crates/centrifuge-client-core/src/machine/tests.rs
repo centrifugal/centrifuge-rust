@@ -587,49 +587,6 @@ fn refresh_deadlines_move_earlier_after_a_sleep() {
     assert!(h.deadline(TimerKey::Refresh) <= h.now, "due now");
 }
 
-/// The defensive dedupe of live publications (§7.4) covers server-side
-/// subscriptions too: an offset already delivered isn't delivered again.
-#[test]
-fn server_side_live_publication_dedupe() {
-    let mut h = H::json();
-    let mut subs = HashMap::new();
-    subs.insert(
-        "s1".to_owned(),
-        proto::SubscribeResult {
-            recoverable: true,
-            positioned: true,
-            epoch: "e".into(),
-            offset: 5,
-            ..Default::default()
-        },
-    );
-    let t = h.connect_with(proto::ConnectResult {
-        client: "c".into(),
-        subs,
-        ..Default::default()
-    });
-    h.take_events();
-    for offset in [5, 6, 6] {
-        h.push(
-            t,
-            proto::Push {
-                channel: "s1".into(),
-                r#pub: Some(publication(offset, b"{}")),
-                ..Default::default()
-            },
-        );
-    }
-    let offsets: Vec<u64> = h
-        .take_events()
-        .into_iter()
-        .filter_map(|e| match e {
-            Event::ServerPublication { publication, .. } => Some(publication.offset),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(offsets, [6], "5 was the reply's position, 6 arrives once");
-}
-
 #[test]
 fn late_timer_gets_one_grace_period() {
     let mut h = H::json();
@@ -966,60 +923,6 @@ fn panicking_handler_does_not_commit_and_stops_the_client() {
         ev.contains(&"error(HandlerPanicked)".to_string())
             && ev.last() == Some(&"disconnected(2)".to_string()),
         "{ev:?}"
-    );
-}
-
-#[test]
-fn live_publication_dedupe_and_other_stream_publications() {
-    let mut h = H::json();
-    let mut cfg = SubConfig::new("news");
-    cfg.recoverable = true;
-    h.new_sub(1, cfg);
-    h.op(Op::Subscribe(1));
-    let t = h.connect();
-    let id = subscribe_cmd(&h.take_commands()).id;
-    h.reply(
-        t,
-        subscribe_ok(
-            id,
-            proto::SubscribeResult {
-                recoverable: true,
-                epoch: "e".into(),
-                offset: 5,
-                ..Default::default()
-            },
-        ),
-    );
-    h.take_events();
-    for off in [5, 6, 6] {
-        h.push(
-            t,
-            proto::Push {
-                channel: "news".into(),
-                r#pub: Some(publication(off, b"{}")),
-                ..Default::default()
-            },
-        );
-    }
-    assert_eq!(
-        names(&h.take_events()),
-        ["pub(1,6)"],
-        "duplicates of delivered offsets are dropped"
-    );
-    let mut other = publication(100, b"{}");
-    other.channel = "news:other".into();
-    h.push(
-        t,
-        proto::Push {
-            channel: "news".into(),
-            r#pub: Some(other),
-            ..Default::default()
-        },
-    );
-    assert_eq!(names(&h.take_events()), ["pub(1,100)"]);
-    assert_eq!(
-        h.core.subs[&1].offset, 6,
-        "another stream's offset never moves the position"
     );
 }
 
@@ -1956,4 +1859,257 @@ fn disconnect_clears_the_lifecycle_flags() {
     h.step(Input::Lifecycle(Lifecycle::Online));
     assert_eq!(h.core.state(), State::Disconnected);
     assert_eq!(h.opens.len(), opens);
+}
+
+// ───────────────────────────── epoch of the first publication ─────────────────────────────
+
+fn first_publication(epoch: &str) -> proto::Publication {
+    proto::Publication {
+        epoch: epoch.into(),
+        ..publication(1, b"{}")
+    }
+}
+
+/// Closes `t`, reconnects and returns the next connect command.
+fn reconnect(h: &mut H, t: TransportId) -> (TransportId, proto::Command) {
+    h.step(Input::Closed {
+        transport: t,
+        reason: CloseReason::Eof,
+    });
+    h.advance(Duration::from_secs(2));
+    let t2 = h.last_open().transport;
+    h.step(Input::Opened { transport: t2 });
+    let cmds = h.take_commands();
+    let connect = cmds
+        .into_iter()
+        .find(|c| c.connect.is_some())
+        .expect("connect command");
+    (t2, connect)
+}
+
+/// A subscribe reply of a channel with no stream yet carries no epoch of the
+/// stream: none, or a placeholder value. The epoch of the first publication
+/// replaces it whatever it is, so the next recovery sends it (§7.4).
+#[test]
+fn epoch_taken_from_first_publication() {
+    for reply_epoch in ["", "-"] {
+        let mut h = H::json();
+        let mut cfg = SubConfig::new("news");
+        cfg.recoverable = true;
+        h.new_sub(1, cfg);
+        h.op(Op::Subscribe(1));
+        let t = h.connect();
+        let id = subscribe_cmd(&h.take_commands()).id;
+        h.reply(
+            t,
+            subscribe_ok(
+                id,
+                proto::SubscribeResult {
+                    recoverable: true,
+                    epoch: reply_epoch.into(),
+                    ..Default::default()
+                },
+            ),
+        );
+        h.take_events();
+        // Offset 1 above the stored offset 0: delivered, not deduplicated,
+        // whatever the stored epoch is.
+        h.push(
+            t,
+            proto::Push {
+                channel: "news".into(),
+                r#pub: Some(first_publication("E1")),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            names(&h.take_events()),
+            ["pub(1,1)"],
+            "reply epoch {reply_epoch:?}"
+        );
+        let (t2, connect) = reconnect(&mut h, t);
+        h.reply(
+            t2,
+            proto::Reply {
+                id: connect.id,
+                connect: Some(proto::ConnectResult::default()),
+                ..Default::default()
+            },
+        );
+        let cmds = h.take_commands();
+        let req = subscribe_cmd(&cmds).subscribe.as_ref().unwrap();
+        assert_eq!(
+            (req.recover, req.offset, req.epoch.as_str()),
+            (true, 1, "E1"),
+            "reply epoch {reply_epoch:?}"
+        );
+    }
+}
+
+/// As for client-side subscriptions: the epoch of the first publication, live
+/// or in the connect reply, replaces the one of the connect reply.
+#[test]
+fn server_sub_epoch_taken_from_first_publication() {
+    for reply_epoch in ["", "-"] {
+        for in_reply in [false, true] {
+            let mut h = H::json();
+            let mut subs = HashMap::new();
+            subs.insert(
+                "a".to_owned(),
+                proto::SubscribeResult {
+                    recoverable: true,
+                    epoch: reply_epoch.into(),
+                    publications: if in_reply {
+                        vec![first_publication("E1")]
+                    } else {
+                        vec![]
+                    },
+                    ..Default::default()
+                },
+            );
+            let t = h.connect_with(proto::ConnectResult {
+                subs,
+                ..Default::default()
+            });
+            if !in_reply {
+                h.push(
+                    t,
+                    proto::Push {
+                        channel: "a".into(),
+                        r#pub: Some(first_publication("E1")),
+                        ..Default::default()
+                    },
+                );
+            }
+            let events = names(&h.take_events());
+            assert_eq!(
+                events.last().map(String::as_str),
+                Some("server_pub(a,1)"),
+                "reply epoch {reply_epoch:?}, in reply {in_reply}"
+            );
+            let (_, connect) = reconnect(&mut h, t);
+            let req = &connect.connect.as_ref().unwrap().subs["a"];
+            assert_eq!(
+                (req.recover, req.offset, req.epoch.as_str()),
+                (true, 1, "E1"),
+                "reply epoch {reply_epoch:?}, in reply {in_reply}"
+            );
+        }
+    }
+}
+
+// ───────────────────────────── recovery in cache mode ─────────────────────────────
+
+/// In cache mode the server answers a recovery with the offset asked for and
+/// the latest publication, also when its stream started again meanwhile: the
+/// new stream's offsets are lower than the position of the reply.
+fn cache_recovery_reply() -> proto::SubscribeResult {
+    proto::SubscribeResult {
+        recoverable: true,
+        was_recovering: true,
+        recovered: true,
+        epoch: "e2".into(),
+        offset: 100,
+        publications: vec![publication(5, b"{}")],
+        ..Default::default()
+    }
+}
+
+fn news_push(offset: u64) -> proto::Push {
+    proto::Push {
+        channel: "news".into(),
+        r#pub: Some(publication(offset, b"{}")),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn publications_below_the_reply_position_are_delivered() {
+    let mut h = H::json();
+    let mut cfg = SubConfig::new("news");
+    cfg.recoverable = true;
+    cfg.since = Some(StreamPosition::new(100, "e1"));
+    h.new_sub(1, cfg);
+    h.op(Op::Subscribe(1));
+    let t = h.connect();
+    let id = subscribe_cmd(&h.take_commands()).id;
+    h.reply(t, subscribe_ok(id, cache_recovery_reply()));
+    assert_eq!(h.core.subs[&1].offset, 5, "where it is delivered up to");
+    for offset in [6, 7] {
+        h.push(t, news_push(offset));
+    }
+    let events = names(&h.take_events());
+    assert_eq!(
+        events[events.len() - 4..],
+        ["subscribed(1)", "pub(1,5)", "pub(1,6)", "pub(1,7)"]
+    );
+    assert_eq!(h.core.subs[&1].offset, 7, "the next recovery starts there");
+}
+
+#[test]
+fn server_sub_publications_below_the_reply_position_are_delivered() {
+    let mut h = H::json();
+    let t = h.connect_with(proto::ConnectResult {
+        subs: [("news".to_owned(), cache_recovery_reply())].into(),
+        ..Default::default()
+    });
+    assert_eq!(h.core.server_subs["news"].offset, 5);
+    for offset in [6, 7] {
+        h.push(t, news_push(offset));
+    }
+    let events = names(&h.take_events());
+    assert_eq!(
+        events[events.len() - 4..],
+        [
+            "server_subscribed(news)",
+            "server_pub(news,5)",
+            "server_pub(news,6)",
+            "server_pub(news,7)"
+        ]
+    );
+    assert_eq!(h.core.server_subs["news"].offset, 7);
+}
+
+/// The server has no stream: the old epoch would make the next recovery fail.
+#[test]
+fn reply_without_an_epoch_replaces_the_stored_one() {
+    let lost = proto::SubscribeResult {
+        recoverable: true,
+        was_recovering: true,
+        ..Default::default()
+    };
+    let mut h = H::json();
+    let mut cfg = SubConfig::new("news");
+    cfg.recoverable = true;
+    cfg.since = Some(StreamPosition::new(3, "e1"));
+    h.new_sub(1, cfg);
+    h.op(Op::Subscribe(1));
+    let server_side = proto::SubscribeResult {
+        epoch: "e1".into(),
+        offset: 3,
+        ..lost.clone()
+    };
+    let t = h.connect_with(proto::ConnectResult {
+        subs: [("server".to_owned(), server_side)].into(),
+        ..Default::default()
+    });
+    let id = subscribe_cmd(&h.take_commands()).id;
+    h.reply(t, subscribe_ok(id, lost.clone()));
+    let s = &h.core.subs[&1];
+    assert_eq!((s.offset, s.epoch.as_str()), (0, ""));
+
+    let (t, connect) = reconnect(&mut h, t);
+    h.reply(
+        t,
+        proto::Reply {
+            id: connect.id,
+            connect: Some(proto::ConnectResult {
+                subs: [("server".to_owned(), lost)].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let s = &h.core.server_subs["server"];
+    assert_eq!((s.offset, s.epoch.as_str()), (0, ""));
 }
